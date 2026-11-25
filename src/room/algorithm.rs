@@ -8,12 +8,17 @@ use serde_with::serde_as;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::str::FromStr;
+use surrealdb::Surreal;
+use surrealdb::engine::any::Any;
 use tokio::sync::RwLock;
 
 #[derive(Serialize, Deserialize, Default, Debug, Clone, Hash, Eq, PartialEq)]
 pub struct RoomInfo {
     pub name: String,
     pub refno: RefnoEnum,
+    /// 房间码（[`room_code_of`]）；PBS 的房间节点与房间专业节点用它算 id
+    #[serde(default)]
+    pub code: String,
 }
 
 impl Ord for RoomInfo {
@@ -32,36 +37,74 @@ impl PartialOrd for RoomInfo {
 ///
 /// 返回值: k 厂房 v 房间编号
 pub async fn query_all_room_name() -> anyhow::Result<HashMap<String, BTreeSet<RoomInfo>>> {
-    let mut map = HashMap::new();
-    let mut response = SUL_DB
-        .query(r#"
-           let $f = array::flatten(select value array::flatten(array::flatten(<-pe_owner.in<-pe_owner.in<-pe_owner[where in.noun == 'FRMW'].in.refno.id) )
-            from (select value REFNO from SITE where NAME != NONE && string::contains(NAME,'ARCH')));
+    query_all_room_name_on(&SUL_DB).await
+}
 
-            return select id as refno ,NAME as name from array::flatten($f) where NAME != NONE;
-        "#)
-        .await?;
-    let results: Vec<RoomInfo> = response.take(1)?;
-    for r in results.clone() {
-        let room = r.name;
-        let split = room.split("-").collect::<Vec<_>>();
-        let Some(first) = split.first() else {
+/// 「NAME 含 ARCH 的 SITE」下第三层（SITE → ZONE → STRU → FRMW）、带名字的 FRMW 就是房间。
+///
+/// 三跳图遍历在 SurrealDB 2.x 上回的是嵌套数组，末尾直接接 `[where ...]` 会过滤落空、查空也不报错
+/// （PBS 房间段因此一行没写），所以先逐层 flatten 成记录列表再按 noun 过滤。
+/// 按语句序号取结果，改动语句条数时记得同步 [`query_all_room_name_on`] 里的 `take`。
+const ROOM_FRMW_SQL: &str = r#"
+    let $sites = (select value REFNO from SITE where NAME != NONE && string::contains(NAME, 'ARCH'));
+    let $level3 = array::flatten(array::flatten(array::flatten(
+        (select value <-pe_owner.in<-pe_owner.in<-pe_owner.in from $sites))));
+    return select id as refno, NAME as name,
+            fn::get_uda_value(type::thing('pe', record::id(id)), '/BPENCODEID') as uda
+        from (select value refno.id from $level3 where noun == 'FRMW') where NAME != NONE;
+"#;
+
+#[derive(Deserialize)]
+struct RoomFrmwRow {
+    refno: RefnoEnum,
+    name: String,
+    #[serde(default)]
+    uda: Option<serde_json::Value>,
+}
+
+/// 同 [`query_all_room_name`]，库由调用方传入（测试用 `mem://`）。依赖库里的 `fn::get_uda_value`。
+pub async fn query_all_room_name_on(
+    db: &Surreal<Any>,
+) -> anyhow::Result<HashMap<String, BTreeSet<RoomInfo>>> {
+    let mut map = HashMap::new();
+    let mut response = db.query(ROOM_FRMW_SQL).await?;
+    let rows: Vec<RoomFrmwRow> = response.take(2)?;
+    for row in rows {
+        let split = row.name.split('-').collect::<Vec<_>>();
+        let (Some(first), Some(last)) = (split.first(), split.last()) else {
             continue;
         };
-        let Some(last) = split.last() else {
-            continue;
-        };
-        // if !match_room_name_hd(last) {
-        //     continue;
-        // };
-        map.entry(first[1..].to_string())
+        let factory = first.get(1..).unwrap_or_default().to_string();
+        let uda = row.uda.as_ref().and_then(|value| value.as_str());
+        let code = room_code_of(&factory, last, uda);
+        map.entry(factory)
             .or_insert_with(BTreeSet::new)
             .insert(RoomInfo {
                 name: last.to_string(),
-                refno: r.refno,
+                refno: row.refno,
+                code,
             });
     }
     Ok(map)
+}
+
+/// 房间码，与 gen-model 的 `fn::single_room_code` 同一口径：FRMW 上 `/BPENCODEID` 有值（不是 `unset`）就用它；
+/// 否则「厂房-房间号」，房间号 5 位时去掉第二位（`R0144` → `R144`）。构件段按 `fn::room_code(构件)[0]`
+/// 找父节点，房间节点与房间专业节点的 id 必须用同一个码算，否则构件挂不上。
+pub fn room_code_of(factory: &str, room: &str, uda: Option<&str>) -> String {
+    if let Some(code) = uda.map(str::trim).filter(|code| !code.is_empty() && *code != "unset") {
+        return code.to_string();
+    }
+    let room: String = if room.chars().count() == 5 {
+        room.chars()
+            .enumerate()
+            .filter(|(index, _)| *index != 1)
+            .map(|(_, c)| c)
+            .collect()
+    } else {
+        room.to_string()
+    };
+    format!("{factory}-{room}")
 }
 
 /// 查询多个refno所属的房间号，bran和equi也适用
@@ -198,4 +241,92 @@ async fn test_query_all_room_name() {
     // init_test_surreal().await;
     // let r = query_all_room_name().await.unwrap();
     // dbg!(&r);
+}
+
+#[cfg(test)]
+mod room_name_tests {
+    use super::*;
+
+    /// ARCH 站点 → ZONE → STRU → 第三层：两间带名字的房、一个没名字的 FRMW、一块面板；
+    /// 另有一个非 ARCH 站点，它下面的 FRMW 不算房间。R0301 那间设了 `/BPENCODEID`。
+    const SEED: &str = r#"
+        DEFINE FUNCTION fn::get_uda_value($pe: record, $name: string) {
+            RETURN IF $pe = pe:⟨24381_2003⟩ AND $name = '/BPENCODEID' { 'BP-0301' } ELSE { NONE };
+        };
+        CREATE pe:⟨24381_1000⟩ SET noun = 'SITE', name = '/1RX-ARCHHB';
+        CREATE pe:⟨24381_1001⟩ SET noun = 'ZONE', name = '/1RX-RM';
+        CREATE pe:⟨24381_1002⟩ SET noun = 'STRU', name = '/1RX-RM05';
+        CREATE pe:⟨24381_2001⟩ SET noun = 'FRMW', refno = FRMW:⟨24381_2001⟩;
+        CREATE pe:⟨24381_2002⟩ SET noun = 'FRMW', refno = FRMW:⟨24381_2002⟩;
+        CREATE pe:⟨24381_2003⟩ SET noun = 'FRMW', refno = FRMW:⟨24381_2003⟩;
+        CREATE pe:⟨24381_2004⟩ SET noun = 'PANE', refno = PANE:⟨24381_2004⟩;
+        CREATE FRMW:⟨24381_2001⟩ SET NAME = '/1RX-RM05-R512';
+        CREATE FRMW:⟨24381_2002⟩ SET NAME = NONE;
+        CREATE FRMW:⟨24381_2003⟩ SET NAME = '/1RX-RM03-R0301';
+        CREATE PANE:⟨24381_2004⟩ SET NAME = '/1RX-RM05-R512-PANE';
+        CREATE SITE:⟨24381_1000⟩ SET REFNO = pe:⟨24381_1000⟩, NAME = '/1RX-ARCHHB';
+        RELATE pe:⟨24381_1001⟩->pe_owner->pe:⟨24381_1000⟩;
+        RELATE pe:⟨24381_1002⟩->pe_owner->pe:⟨24381_1001⟩;
+        RELATE pe:⟨24381_2001⟩->pe_owner->pe:⟨24381_1002⟩;
+        RELATE pe:⟨24381_2002⟩->pe_owner->pe:⟨24381_1002⟩;
+        RELATE pe:⟨24381_2003⟩->pe_owner->pe:⟨24381_1002⟩;
+        RELATE pe:⟨24381_2004⟩->pe_owner->pe:⟨24381_1002⟩;
+        CREATE pe:⟨24381_3000⟩ SET noun = 'SITE', name = '/1RX-PIPEHB';
+        CREATE pe:⟨24381_3001⟩ SET noun = 'ZONE', name = '/1RX-PP';
+        CREATE pe:⟨24381_3002⟩ SET noun = 'STRU', name = '/1RX-PP09';
+        CREATE pe:⟨24381_3003⟩ SET noun = 'FRMW', refno = FRMW:⟨24381_3003⟩;
+        CREATE FRMW:⟨24381_3003⟩ SET NAME = '/1RX-PP09-R901';
+        CREATE SITE:⟨24381_3000⟩ SET REFNO = pe:⟨24381_3000⟩, NAME = '/1RX-PIPEHB';
+        RELATE pe:⟨24381_3001⟩->pe_owner->pe:⟨24381_3000⟩;
+        RELATE pe:⟨24381_3002⟩->pe_owner->pe:⟨24381_3001⟩;
+        RELATE pe:⟨24381_3003⟩->pe_owner->pe:⟨24381_3002⟩;
+    "#;
+
+    /// 修之前的写法：三跳之后直接接边过滤。
+    const LEGACY_SQL: &str = r#"
+        let $f = array::flatten(select value array::flatten(array::flatten(<-pe_owner.in<-pe_owner.in<-pe_owner[where in.noun == 'FRMW'].in.refno.id) )
+            from (select value REFNO from SITE where NAME != NONE && string::contains(NAME,'ARCH')));
+        return select id as refno ,NAME as name from array::flatten($f) where NAME != NONE;
+    "#;
+
+    async fn seeded() -> anyhow::Result<Surreal<Any>> {
+        let db = surrealdb::engine::any::connect("mem://").await?;
+        db.use_ns("room_name_tests").use_db("room_name_tests").await?;
+        db.query(SEED).await?.check()?;
+        Ok(db)
+    }
+
+    #[tokio::test]
+    async fn rooms_under_an_arch_site_come_back_with_their_room_codes() -> anyhow::Result<()> {
+        let db = seeded().await?;
+        let rooms = query_all_room_name_on(&db).await?;
+        assert_eq!(rooms.keys().collect::<Vec<_>>(), vec!["1RX"], "非 ARCH 站点下的 FRMW 不算房间");
+        let found = rooms["1RX"]
+            .iter()
+            .map(|room| (room.name.as_str(), room.code.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            found,
+            vec![("R0301", "BP-0301"), ("R512", "1RX-R512")],
+            "没名字的 FRMW 与面板不算；房间码先看 /BPENCODEID"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_old_three_hop_filter_finds_nothing_on_the_same_tree() -> anyhow::Result<()> {
+        let db = seeded().await?;
+        let rows: Vec<serde_json::Value> = db.query(LEGACY_SQL).await?.take(1)?;
+        assert!(rows.is_empty(), "SurrealDB 2.x 上三跳遍历是嵌套数组，末尾的过滤落空：{rows:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn room_codes_follow_single_room_code() {
+        assert_eq!(room_code_of("1RX", "R512", None), "1RX-R512");
+        assert_eq!(room_code_of("1RX", "R0144", None), "1RX-R144", "5 位房间号去掉第二位");
+        assert_eq!(room_code_of("1RX", "R512", Some("unset")), "1RX-R512");
+        assert_eq!(room_code_of("1RX", "R512", Some("  ")), "1RX-R512");
+        assert_eq!(room_code_of("1RX", "R512", Some(" BP-1 ")), "BP-1");
+    }
 }

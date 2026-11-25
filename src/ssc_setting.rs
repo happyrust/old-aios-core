@@ -617,8 +617,8 @@ pub async fn set_pbs_room_node(
                 );
                 level_map.insert(level);
             }
-            // 房间
-            let room_hash = PbsElement::id(&r.name).to_string();
+            // 房间：id 用房间码（与构件段的 `fn::room_code` 同口径），显示名仍是房间号
+            let room_hash = PbsElement::id(&r.code).to_string();
             let room_id: Thing = ("pbs".to_string(), room_hash).into();
             result.push(PbsElement {
                 id: room_id.clone(),
@@ -663,7 +663,8 @@ pub async fn set_pbs_room_major_node(
     let major_map = pdms_level.name_map;
     for (_, room) in rooms {
         for r in room {
-            let r = r.name.clone();
+            // 用房间码算 id：构件段按 `hash(房间码 + 专业)` 找父节点
+            let r = r.code.clone();
             // site 下的专业
             for (site_idx, (site_name, zones)) in pdms_level.level.iter().enumerate() {
                 let site_hash = PbsElement::id(&format!("{}{}", &r, site_name)).to_string();
