@@ -990,37 +990,7 @@ async fn set_pbs_equi_node(
             }
             .to_surreal_relate(&PBS_OWNER),
         );
-        // 存放children
-        for (child_idx, child) in node.children.into_iter().enumerate() {
-            relate_result.push(
-                PBSRelate {
-                    in_id: child.id.clone(),
-                    out_id: child.owner.clone(),
-                    order_num: child_idx as u32,
-                }
-                .to_surreal_relate(&PBS_OWNER),
-            );
-            // 将sube的children放到pbs中的sube下
-            if child.noun.as_deref() == Some("SUBE")
-                && let Some(refno) = child.refno
-            {
-                let Some(sube_children) = sube_children.get(&refno) else {
-                    continue;
-                };
-                for (sube_idx, sube) in sube_children.iter().enumerate() {
-                    result.push(sube.clone());
-                    relate_result.push(
-                        PBSRelate {
-                            in_id: sube.id.clone(),
-                            out_id: sube.owner.clone(),
-                            order_num: sube_idx as u32,
-                        }
-                        .to_surreal_relate(&PBS_OWNER),
-                    );
-                }
-            }
-            result.push(child);
-        }
+        push_equi_children(node.children, &sube_children, &mut result, &mut relate_result);
     }
     // let task = tokio::task::spawn(async move {
     if let Err(e) = insert_pe_into_table_with_chunks(&SUL_DB, &PBS_TABLE, result).await {
@@ -1032,6 +1002,44 @@ async fn set_pbs_equi_node(
     // });
     // handles.push(task);
     Ok(())
+}
+
+/// EQUI 的子节点：每个一条父边、一个节点；SUBE 下面再挂它自己的子节点。
+/// 没有子节点的 SUBE 也要写它自己：父边已经排进去了，节点不写就成了指向空节点的边。
+fn push_equi_children(
+    children: Vec<PbsElement>,
+    sube_children: &HashMap<RefnoEnum, Vec<PbsElement>>,
+    result: &mut Vec<PbsElement>,
+    relate_result: &mut Vec<String>,
+) {
+    for (child_idx, child) in children.into_iter().enumerate() {
+        relate_result.push(
+            PBSRelate {
+                in_id: child.id.clone(),
+                out_id: child.owner.clone(),
+                order_num: child_idx as u32,
+            }
+            .to_surreal_relate(&PBS_OWNER),
+        );
+        // 将sube的children放到pbs中的sube下
+        if child.noun.as_deref() == Some("SUBE")
+            && let Some(refno) = child.refno
+            && let Some(sube_children) = sube_children.get(&refno)
+        {
+            for (sube_idx, sube) in sube_children.iter().enumerate() {
+                result.push(sube.clone());
+                relate_result.push(
+                    PBSRelate {
+                        in_id: sube.id.clone(),
+                        out_id: sube.owner.clone(),
+                        order_num: sube_idx as u32,
+                    }
+                    .to_surreal_relate(&PBS_OWNER),
+                );
+            }
+        }
+        result.push(child);
+    }
 }
 
 /// 保存房间下supp相关的节点
@@ -1451,6 +1459,30 @@ fn pbs_room_nodes_follow_the_given_room_list() {
     let written = |factory: &str| nodes.written[factory].iter().map(|r| r.name.as_str()).collect::<Vec<_>>();
     assert_eq!((written("1RX"), written("1LR")), (vec!["R162"], vec!["L509"]), "只返回建了节点的房间");
     assert_eq!(nodes.relates.len(), nodes.elements.len(), "每个节点一条父边");
+}
+
+#[test]
+fn equi_children_keep_a_sube_that_has_no_children() {
+    let pbs = |id: &str| -> Thing { ("pbs".to_string(), id.to_string()).into() };
+    let element = |id: &str, owner: &str, noun: &str| PbsElement {
+        id: pbs(id),
+        owner: pbs(owner),
+        refno: Some(RefnoEnum::from(id)),
+        name: id.to_string(),
+        noun: Some(noun.to_string()),
+        ..Default::default()
+    };
+    let children = vec![
+        element("24381_2", "24381_1", "NOZZ"),
+        element("24381_3", "24381_1", "SUBE"),
+        element("24381_5", "24381_1", "SUBE"),
+    ];
+    let sube_children = HashMap::from([(RefnoEnum::from("24381_3"), vec![element("24381_4", "24381_3", "CYLI")])]);
+    let (mut result, mut relates) = (Vec::new(), Vec::new());
+    push_equi_children(children, &sube_children, &mut result, &mut relates);
+    let ids: Vec<String> = result.iter().map(|e| e.id.id.to_raw()).collect();
+    assert_eq!(ids, ["24381_2", "24381_4", "24381_3", "24381_5"], "没有子节点的 SUBE（24381_5）也写节点");
+    assert_eq!(relates.len(), result.len(), "每个节点一条父边，没有指向空节点的边");
 }
 
 #[test]
