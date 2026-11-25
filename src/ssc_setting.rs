@@ -542,7 +542,12 @@ impl PdmsNodeTrait for PbsElement {
     }
 }
 
-/// 生成房间节点
+/// 房间号第二位是层位（`R512` → 5）。名字太短、第二位不是数字的不是房间（ARCH 站点 FN 区的 `F`、`W`、`FN`）。
+fn room_level(name: &str) -> Option<u32> {
+    name.get(1..2)?.parse().ok()
+}
+
+/// 生成房间节点。返回实际建了节点的房间，房间专业段只给这些房间建专业节点。
 pub async fn set_pbs_room_node(
     mut handles: &mut Vec<JoinHandle<()>>,
 ) -> anyhow::Result<HashMap<String, BTreeSet<RoomInfo>>> {
@@ -552,6 +557,7 @@ pub async fn set_pbs_room_node(
     let mut name_set = HashSet::new();
     name_set.insert("一号机组".to_string());
     let first_jizhu: Thing = ("pbs".to_string(), PbsElement::id("一号机组").to_string()).into();
+    let mut written = HashMap::new();
     // 将项目中所有的房间，通过厂房 、 层位 、 房间号进行排列和存储
     for (factory_idx, (factory, room)) in rooms.clone().into_iter().enumerate() {
         let factory_hash = PbsElement::id(&factory).to_string();
@@ -607,10 +613,14 @@ pub async fn set_pbs_room_node(
         // 存放层位以及房间信息
         let mut level_map = HashSet::new();
         for (idx, r) in room.into_iter().enumerate() {
-            let level = r.name[1..2].to_string(); // 房间号第二位就是层位,之前已经做过长度的判断，所以直接切片
-            let Ok(level_num) = level.parse::<u32>() else {
+            let Some(level_num) = room_level(&r.name) else {
                 continue;
             };
+            let level = level_num.to_string();
+            written
+                .entry(factory.clone())
+                .or_insert_with(BTreeSet::new)
+                .insert(r.clone());
             // 将厂房和层位放在一起hash，单独的层位hash id会重复
             let level_hash = PbsElement::id(&format!("{}{}", factory, level)).to_string();
             let level_id: Thing = ("pbs".to_string(), level_hash.clone()).into();
@@ -663,7 +673,7 @@ pub async fn set_pbs_room_node(
     }
     // });
     // handles.push(task);
-    Ok(rooms)
+    Ok(written)
 }
 
 /// 保存房间下的专业
@@ -1328,6 +1338,15 @@ async fn test_set_pbs_room_node() -> anyhow::Result<()> {
 #[test]
 fn test_find_supp_fix_room_code() {
     dbg!(find_supp_fix_room_code("/R710.226"));
+}
+
+#[test]
+fn room_level_reads_the_second_char_and_skips_non_rooms() {
+    assert_eq!(room_level("R512"), Some(5));
+    assert_eq!(room_level("R0144"), Some(0));
+    for not_a_room in ["F", "W", "FN", "", "层"] {
+        assert_eq!(room_level(not_a_room), None, "{not_a_room:?}");
+    }
 }
 
 #[test]
