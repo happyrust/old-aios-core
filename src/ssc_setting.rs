@@ -586,8 +586,11 @@ fn pbs_room_nodes(rooms: HashMap<String, BTreeSet<RoomInfo>>) -> PbsRoomNodes {
     name_set.insert("一号机组".to_string());
     let first_jizhu: Thing = ("pbs".to_string(), PbsElement::id("一号机组").to_string()).into();
     let mut written = HashMap::new();
+    // 厂房按名字排：序号进边 id，每次重建的兄弟顺序要一样
+    let mut factories: Vec<_> = rooms.into_iter().collect();
+    factories.sort_by(|a, b| a.0.cmp(&b.0));
     // 将项目中所有的房间，通过厂房 、 层位 、 房间号进行排列和存储
-    for (factory_idx, (factory, room)) in rooms.clone().into_iter().enumerate() {
+    for (factory_idx, (factory, room)) in factories.into_iter().enumerate() {
         let factory_hash = PbsElement::id(&factory).to_string();
         let factory_id: Thing = ("pbs".to_string(), factory_hash).into();
         // 存放厂房
@@ -1459,6 +1462,31 @@ fn pbs_room_nodes_follow_the_given_room_list() {
     let written = |factory: &str| nodes.written[factory].iter().map(|r| r.name.as_str()).collect::<Vec<_>>();
     assert_eq!((written("1RX"), written("1LR")), (vec!["R162"], vec!["L509"]), "只返回建了节点的房间");
     assert_eq!(nodes.relates.len(), nodes.elements.len(), "每个节点一条父边");
+}
+
+#[test]
+fn pbs_factories_are_numbered_by_name() {
+    let pbs = |name: &str| -> Thing { ("pbs".to_string(), PbsElement::id(name).to_string()).into() };
+    let factories = ["9AB", "1RX", "2RX", "1LR", "3RX", "2LR"];
+    let rooms: HashMap<String, BTreeSet<RoomInfo>> = factories
+        .iter()
+        .map(|factory| {
+            let room = RoomInfo {
+                name: "R101".to_string(),
+                refno: RefnoEnum::from("24381_1"),
+                code: format!("{factory}-R101"),
+            };
+            (factory.to_string(), BTreeSet::from([room]))
+        })
+        .collect();
+    let nodes = pbs_room_nodes(rooms);
+    let jizhu = pbs("一号机组");
+    let mut sorted = factories.to_vec();
+    sorted.sort();
+    for (idx, factory) in sorted.iter().enumerate() {
+        let edge = format!("relate {}->{}:[{},{}]->{}", pbs(factory).to_raw(), PBS_OWNER, jizhu.to_raw(), idx, jizhu.to_raw());
+        assert!(nodes.relates.contains(&edge), "厂房按名字编号：{edge}");
+    }
 }
 
 #[test]
