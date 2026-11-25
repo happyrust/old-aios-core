@@ -676,6 +676,30 @@ pub async fn set_pbs_room_node(
     Ok(written)
 }
 
+/// 一间房下要建的专业、子专业节点。专业分类表里一个专业码可以对应好几个 PDMS 站点（核岛水工 `W` 对应 14 个，
+/// 子专业也跟着重复），而节点 id 只看「房间码 + 码」：按码各建一次，否则同一个专业节点在房间下挂 14 条边。
+/// 子专业码全局只归第一次出现的专业（一个节点只有一个父）；序号按父节点接着排。回 `(专业码, 序号, [(子专业码, 序号)])`。
+fn room_major_codes(level: &[(String, Vec<String>)]) -> Vec<(&str, u32, Vec<(&str, u32)>)> {
+    let mut sites: Vec<(&str, u32, Vec<(&str, u32)>)> = Vec::new();
+    let mut placed_zones = HashSet::new();
+    for (site, zones) in level {
+        let index = match sites.iter().position(|(code, _, _)| *code == site.as_str()) {
+            Some(index) => index,
+            None => {
+                sites.push((site.as_str(), sites.len() as u32, Vec::new()));
+                sites.len() - 1
+            }
+        };
+        for zone in zones {
+            if placed_zones.insert(zone.as_str()) {
+                let children = &mut sites[index].2;
+                children.push((zone.as_str(), children.len() as u32));
+            }
+        }
+    }
+    sites
+}
+
 /// 保存房间下的专业
 pub async fn set_pbs_room_major_node(
     rooms: &HashMap<String, BTreeSet<RoomInfo>>,
@@ -686,17 +710,18 @@ pub async fn set_pbs_room_major_node(
     // 获取 pdms site 和 zone 对应的专业代码
     let pdms_level = get_room_level_from_excel_refactor().await?;
     let major_map = pdms_level.name_map;
+    let layout = room_major_codes(&pdms_level.level);
     for (_, room) in rooms {
         for r in room {
             // 用房间码算 id：构件段按 `hash(房间码 + 专业)` 找父节点
             let r = r.code.clone();
+            let room_hash = PbsElement::id(&r).to_string();
+            let room_id: Thing = ("pbs".to_string(), room_hash).into();
             // site 下的专业
-            for (site_idx, (site_name, zones)) in pdms_level.level.iter().enumerate() {
+            for (site_name, site_order, zones) in &layout {
                 let site_hash = PbsElement::id(&format!("{}{}", &r, site_name)).to_string();
                 let site_id: Thing = ("pbs".to_string(), site_hash).into();
-                let room_hash = PbsElement::id(&r).to_string();
-                let room_id: Thing = ("pbs".to_string(), room_hash).into();
-                let Some(site_major) = major_map.get(site_name) else {
+                let Some(site_major) = major_map.get(*site_name) else {
                     continue;
                 };
                 result.push(PbsElement {
@@ -709,15 +734,15 @@ pub async fn set_pbs_room_major_node(
                     PBSRelate {
                         in_id: site_id.clone(),
                         out_id: room_id.clone(),
-                        order_num: site_idx as u32,
+                        order_num: *site_order,
                     }
                     .to_surreal_relate(&PBS_OWNER),
                 );
                 // 专业下的子专业
-                for (zone_idx, zone) in zones.iter().enumerate() {
+                for (zone, zone_order) in zones {
                     let zone_hash = PbsElement::id(&format!("{}{}", r, zone)).to_string(); // 避免不同专业下的子专业重复
                     let zone_id: Thing = ("pbs".to_string(), zone_hash).into();
-                    let Some(zone_major) = major_map.get(zone) else {
+                    let Some(zone_major) = major_map.get(*zone) else {
                         continue;
                     };
                     result.push(PbsElement {
@@ -730,7 +755,7 @@ pub async fn set_pbs_room_major_node(
                         PBSRelate {
                             in_id: zone_id.clone(),
                             out_id: site_id.clone(),
-                            order_num: zone_idx as u32,
+                            order_num: *zone_order,
                         }
                         .to_surreal_relate(&PBS_OWNER),
                     );
@@ -1338,6 +1363,26 @@ async fn test_set_pbs_room_node() -> anyhow::Result<()> {
 #[test]
 fn test_find_supp_fix_room_code() {
     dbg!(find_supp_fix_room_code("/R710.226"));
+}
+
+#[test]
+fn room_major_codes_place_each_code_once() {
+    let level = [
+        ("T", vec!["PIPEP", "PIPESU"]),
+        ("W", vec!["WATRP", "WATRE"]),
+        ("W", vec!["WATRP", "WATRSU"]),
+        ("I", vec!["PIPEP", "INSTE"]),
+    ]
+    .map(|(site, zones)| (site.to_string(), zones.into_iter().map(str::to_string).collect::<Vec<_>>()));
+    assert_eq!(
+        room_major_codes(&level),
+        vec![
+            ("T", 0, vec![("PIPEP", 0), ("PIPESU", 1)]),
+            ("W", 1, vec![("WATRP", 0), ("WATRE", 1), ("WATRSU", 2)]),
+            ("I", 2, vec![("INSTE", 0)]),
+        ],
+        "同一专业码合成一个节点，子专业接着编号；子专业码只归第一次出现的专业"
+    );
 }
 
 #[test]
