@@ -387,6 +387,21 @@ impl PBSRelate {
     }
 }
 
+/// 同一个父节点下的子节点序号。边 id 是 `pbs_owner:[父, 序号]`：构件段逐个 ZONE、分 BRAN / EQUI / 支吊架三批
+/// 往同一个「房间-专业」父节点下挂，各批各自从 0 编号会撞 id，撞了写库报错被吞，后来的子节点从树上掉下来。
+#[derive(Default, Debug)]
+pub struct PbsChildOrder(HashMap<String, u32>);
+
+impl PbsChildOrder {
+    /// 这个父节点下的下一个序号：从 0 起，跨批次不重复。
+    pub fn next(&mut self, parent: &Thing) -> u32 {
+        let slot = self.0.entry(parent.to_raw()).or_insert(0);
+        let order = *slot;
+        *slot += 1;
+        order
+    }
+}
+
 pub static PBS_ROOT_ID: Lazy<Thing> = Lazy::new(|| Thing::from(("pbs", "0")));
 pub const PBS_STR: &'static str = "PBS";
 
@@ -748,6 +763,7 @@ async fn query_all_zone_with_major() -> anyhow::Result<Vec<PbsMajorValue>> {
 pub async fn set_pbs_node(mut handles: &mut Vec<JoinHandle<()>>) -> anyhow::Result<()> {
     let zones = query_all_zone_with_major().await?;
     let len = zones.len();
+    let mut orders = PbsChildOrder::default();
     // 查找zone下所有需要进行pbs计算的节点
     for (idx, zone) in zones.iter().enumerate() {
         println!(
@@ -762,7 +778,7 @@ pub async fn set_pbs_node(mut handles: &mut Vec<JoinHandle<()>>) -> anyhow::Resu
         match query_filter_deep_children(zone_refno, &["BRAN"]).await {
             Ok(bran_refnos) => {
                 // 处理bran
-                if let Err(e) = set_pbs_bran_node(&bran_refnos, &zone, &mut handles).await {
+                if let Err(e) = set_pbs_bran_node(&bran_refnos, &zone, &mut orders, &mut handles).await {
                     dbg!(&e.to_string());
                 }
             }
@@ -774,7 +790,7 @@ pub async fn set_pbs_node(mut handles: &mut Vec<JoinHandle<()>>) -> anyhow::Resu
         match query_filter_deep_children(zone_refno, &["EQUI"]).await {
             Ok(equi_refnos) => {
                 // 处理equi
-                if let Err(e) = set_pbs_equi_node(&equi_refnos, &zone, &mut handles).await {
+                if let Err(e) = set_pbs_equi_node(&equi_refnos, &zone, &mut orders, &mut handles).await {
                     dbg!(&e.to_string());
                 }
             }
@@ -787,7 +803,7 @@ pub async fn set_pbs_node(mut handles: &mut Vec<JoinHandle<()>>) -> anyhow::Resu
             Ok(stru_refnos) => match query_filter_deep_children(zone_refno, &["REST"]).await {
                 Ok(rest_refnos) => {
                     if let Err(e) =
-                        set_pbs_supp_and_stru_node(&stru_refnos, &rest_refnos, &zone, &mut handles)
+                        set_pbs_supp_and_stru_node(&stru_refnos, &rest_refnos, &zone, &mut orders, &mut handles)
                             .await
                     {
                         dbg!(&e.to_string());
@@ -809,13 +825,14 @@ pub async fn set_pbs_node(mut handles: &mut Vec<JoinHandle<()>>) -> anyhow::Resu
 async fn set_pbs_bran_node(
     refnos: &[RefnoEnum],
     zone: &PbsMajorValue,
+    orders: &mut PbsChildOrder,
     mut handles: &mut Vec<JoinHandle<()>>,
 ) -> anyhow::Result<()> {
     let mut result = Vec::new();
     let mut relate_result = Vec::new();
     // 查找bran相关的pdms树的数据
     let pdms_nodes = query_pbs_room_nodes(refnos).await?;
-    for (idx, node) in pdms_nodes.into_iter().enumerate() {
+    for node in pdms_nodes.into_iter() {
         // 没有房间号的就跳过
         if node.room_code.is_none() {
             continue;
@@ -835,7 +852,7 @@ async fn set_pbs_bran_node(
             PBSRelate {
                 in_id: node.id.refno().to_pbs_thing(),
                 out_id: owner_id.clone(),
-                order_num: idx as u32,
+                order_num: orders.next(&owner_id),
             }
             .to_surreal_relate(&PBS_OWNER),
         );
@@ -869,6 +886,7 @@ async fn set_pbs_bran_node(
 async fn set_pbs_equi_node(
     refnos: &[RefnoEnum],
     zone: &PbsMajorValue,
+    orders: &mut PbsChildOrder,
     mut handles: &mut Vec<JoinHandle<()>>,
 ) -> anyhow::Result<()> {
     let mut result = Vec::new();
@@ -890,7 +908,7 @@ async fn set_pbs_equi_node(
     // 查询sube的children
     let sube_children = query_pbs_children_by_refnos(&subes).await?;
     // 将equi节点放到pbs中
-    for (idx, node) in pdms_nodes.into_iter().enumerate() {
+    for node in pdms_nodes.into_iter() {
         // 没有房间号的就跳过
         if node.room_code.is_none() {
             continue;
@@ -911,7 +929,7 @@ async fn set_pbs_equi_node(
             PBSRelate {
                 in_id: node_id,
                 out_id: owner_id.clone(),
-                order_num: idx as u32,
+                order_num: orders.next(&owner_id),
             }
             .to_surreal_relate(&PBS_OWNER),
         );
@@ -964,6 +982,7 @@ async fn set_pbs_supp_and_stru_node(
     stru_refnos: &[RefnoEnum],
     rest_refnos: &[RefnoEnum],
     zone: &PbsMajorValue,
+    orders: &mut PbsChildOrder,
     mut handles: &mut Vec<JoinHandle<()>>,
 ) -> anyhow::Result<()> {
     let mut result = Vec::new();
@@ -985,7 +1004,7 @@ async fn set_pbs_supp_and_stru_node(
         }
         // 查询 FRMW 和 HANG的children
         let frmw_pbs_children_map = query_pbs_children_by_refnos(&frmws).await?;
-        for (idx, node) in pdms_nodes.iter().enumerate() {
+        for node in pdms_nodes.iter() {
             if node.room_code.is_none() {
                 continue;
             };
@@ -1006,7 +1025,7 @@ async fn set_pbs_supp_and_stru_node(
                 PBSRelate {
                     in_id: node.id.refno().to_pbs_thing(),
                     out_id: owner_id.clone(),
-                    order_num: idx as u32,
+                    order_num: orders.next(&owner_id),
                 }
                 .to_surreal_relate(&PBS_OWNER),
             );
@@ -1062,7 +1081,7 @@ async fn set_pbs_supp_and_stru_node(
         }
         // 查询 FRMW 和 HANG的children
         let hang_children = query_pbs_children_by_refnos(&hangs).await?;
-        for (idx, supp) in pdms_nodes.iter().enumerate() {
+        for supp in pdms_nodes.iter() {
             // if supp.id != RefU64::from_str("24383/69071").unwrap() {
             //     continue;
             // }
@@ -1098,7 +1117,7 @@ async fn set_pbs_supp_and_stru_node(
                     PBSRelate {
                         in_id: node_id.clone(),
                         out_id: owner_id.clone(),
-                        order_num: idx as u32,
+                        order_num: orders.next(&owner_id),
                     }
                     .to_surreal_relate(&PBS_OWNER),
                 );
@@ -1118,7 +1137,7 @@ async fn set_pbs_supp_and_stru_node(
                 PBSRelate {
                     in_id: cur_id.clone(),
                     out_id: node_id.clone(),
-                    order_num: if supp.noun.as_str() == "STRU" { 0 } else { 1 },
+                    order_num: orders.next(&node_id),
                 }
                 .to_surreal_relate(&PBS_OWNER),
             );
@@ -1309,4 +1328,19 @@ async fn test_set_pbs_room_node() -> anyhow::Result<()> {
 #[test]
 fn test_find_supp_fix_room_code() {
     dbg!(find_supp_fix_room_code("/R710.226"));
+}
+
+#[test]
+fn pbs_child_order_never_repeats_under_one_parent() {
+    let room_pipe: Thing = ("pbs".to_string(), "1".to_string()).into();
+    let room_hvac: Thing = ("pbs".to_string(), "2".to_string()).into();
+    let mut orders = PbsChildOrder::default();
+    // 两个 ZONE 的 BRAN、再一台 EQUI 挂到同一个「房间-专业」下：序号接着排；另一个父节点从 0 起
+    let taken = [
+        orders.next(&room_pipe),
+        orders.next(&room_pipe),
+        orders.next(&room_hvac),
+        orders.next(&room_pipe),
+    ];
+    assert_eq!(taken, [0, 1, 0, 2]);
 }
