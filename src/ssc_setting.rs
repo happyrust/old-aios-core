@@ -547,13 +547,41 @@ fn room_level(name: &str) -> Option<u32> {
     name.get(1..2)?.parse().ok()
 }
 
-/// 生成房间节点。返回实际建了节点的房间，房间专业段只给这些房间建专业节点。
+/// 生成房间节点，房间清单按 vendor 口径查（[`query_all_room_name`]）。返回实际建了节点的房间，房间专业段只给这些房间建专业节点。
 pub async fn set_pbs_room_node(
-    mut handles: &mut Vec<JoinHandle<()>>,
+    handles: &mut Vec<JoinHandle<()>>,
 ) -> anyhow::Result<HashMap<String, BTreeSet<RoomInfo>>> {
+    let rooms = query_all_room_name().await?;
+    set_pbs_room_node_from(rooms, handles).await
+}
+
+/// 按调用方给的房间清单（厂房 → 房间）生成房间节点，层位、房间码 id 与 [`set_pbs_room_node`] 同一套。
+/// 返回实际建了节点的房间（名字里读不出层位的不建）。
+pub async fn set_pbs_room_node_from(
+    rooms: HashMap<String, BTreeSet<RoomInfo>>,
+    _handles: &mut Vec<JoinHandle<()>>,
+) -> anyhow::Result<HashMap<String, BTreeSet<RoomInfo>>> {
+    let nodes = pbs_room_nodes(rooms);
+    if let Err(e) = insert_pe_into_table_with_chunks(&SUL_DB, &PBS_TABLE, nodes.elements).await {
+        dbg!(&e.to_string());
+    }
+    if let Err(e) = insert_relate_to_table(&SUL_DB, nodes.relates).await {
+        dbg!(&e.to_string());
+    }
+    Ok(nodes.written)
+}
+
+/// 房间段要写的节点与 `pbs_owner` 边，以及实际建了节点的房间。
+struct PbsRoomNodes {
+    elements: Vec<PbsElement>,
+    relates: Vec<String>,
+    written: HashMap<String, BTreeSet<RoomInfo>>,
+}
+
+/// 房间清单 → 厂房、安装层位 / 安装分区、层位、房间节点与边。
+fn pbs_room_nodes(rooms: HashMap<String, BTreeSet<RoomInfo>>) -> PbsRoomNodes {
     let mut result = Vec::new();
     let mut relate_result = Vec::new();
-    let rooms = query_all_room_name().await?;
     let mut name_set = HashSet::new();
     name_set.insert("一号机组".to_string());
     let first_jizhu: Thing = ("pbs".to_string(), PbsElement::id("一号机组").to_string()).into();
@@ -663,17 +691,11 @@ pub async fn set_pbs_room_node(
             );
         }
     }
-    // 保存树节点
-    // let task = tokio::task::spawn(async move {
-    if let Err(e) = insert_pe_into_table_with_chunks(&SUL_DB, &PBS_TABLE, result).await {
-        dbg!(&e.to_string());
+    PbsRoomNodes {
+        elements: result,
+        relates: relate_result,
+        written,
     }
-    if let Err(e) = insert_relate_to_table(&SUL_DB, relate_result).await {
-        dbg!(&e.to_string());
-    }
-    // });
-    // handles.push(task);
-    Ok(written)
 }
 
 /// 一间房下要建的专业、子专业节点。专业分类表里一个专业码可以对应好几个 PDMS 站点（核岛水工 `W` 对应 14 个，
@@ -1392,6 +1414,43 @@ fn room_level_reads_the_second_char_and_skips_non_rooms() {
     for not_a_room in ["F", "W", "FN", "", "层"] {
         assert_eq!(room_level(not_a_room), None, "{not_a_room:?}");
     }
+}
+
+#[test]
+fn pbs_room_nodes_follow_the_given_room_list() {
+    let room = |name: &str, refno: &str, code: &str| RoomInfo {
+        name: name.to_string(),
+        refno: RefnoEnum::from(refno),
+        code: code.to_string(),
+    };
+    let pbs = |name: &str| -> Thing { ("pbs".to_string(), PbsElement::id(name).to_string()).into() };
+    // 1LR 不在 ARCH 站点下，vendor 自己查不到；清单给了就建
+    let rooms = HashMap::from([
+        (
+            "1RX".to_string(),
+            BTreeSet::from([room("R162", "24381_1001", "1RX-R162"), room("FN", "24381_1002", "1RX-FN")]),
+        ),
+        ("1LR".to_string(), BTreeSet::from([room("L509", "24381_5112", "1LR-L509")])),
+    ]);
+    let nodes = pbs_room_nodes(rooms);
+
+    let r162 = nodes.elements.iter().find(|e| e.id == pbs("1RX-R162")).expect("房间节点 id 用房间码");
+    assert_eq!(
+        (r162.owner.clone(), r162.name.as_str()),
+        (pbs("1RX1"), "R162"),
+        "挂在「厂房 + 层位」下，显示房间号"
+    );
+    assert_eq!(r162.refno, Some(RefnoEnum::from("24381_1001")));
+    let l509 = nodes.elements.iter().find(|e| e.id == pbs("1LR-L509")).expect("清单里的房间都建");
+    assert_eq!(l509.owner, pbs("1LR5"));
+    assert!(
+        nodes.elements.iter().any(|e| e.id == pbs("1LR") && e.owner == pbs("一号机组")),
+        "厂房挂在一号机组下"
+    );
+    assert!(nodes.elements.iter().all(|e| e.id != pbs("1RX-FN")), "读不出层位的不建");
+    let written = |factory: &str| nodes.written[factory].iter().map(|r| r.name.as_str()).collect::<Vec<_>>();
+    assert_eq!((written("1RX"), written("1LR")), (vec!["R162"], vec!["L509"]), "只返回建了节点的房间");
+    assert_eq!(nodes.relates.len(), nodes.elements.len(), "每个节点一条父边");
 }
 
 #[test]
