@@ -405,15 +405,18 @@ impl PbsChildOrder {
 pub static PBS_ROOT_ID: Lazy<Thing> = Lazy::new(|| Thing::from(("pbs", "0")));
 pub const PBS_STR: &'static str = "PBS";
 
-/// 生成pbs固定节点
-pub async fn set_pbs_fixed_node(mut handles: &mut Vec<JoinHandle<()>>) -> anyhow::Result<()> {
+/// 骨架表的一行：节点名、类型、父节点名。没有父节点的挂在虚根下。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PbsFixedRow {
+    pub name: String,
+    pub att_type: String,
+    pub owner: Option<String>,
+}
+
+/// 骨架行 → 虚根、固定节点与 `pbs_owner` 边。边的序号按行的先后整张表连着排。
+fn pbs_fixed_nodes(rows: Vec<PbsFixedRow>) -> (Vec<PbsElement>, Vec<String>) {
     let mut eles = Vec::new();
     let mut edge_results = Vec::new();
-
-    let mut workbook: Xlsx<_> = open_workbook("resource/ssc_level.xlsx")?;
-    let range = workbook.worksheet_range("Sheet1")?;
-
-    let mut iter = RangeDeserializerBuilder::new().from_range(&range)?;
     let mut idx = 0;
     eles.push(PbsElement {
         id: PBS_ROOT_ID.clone(),
@@ -421,38 +424,64 @@ pub async fn set_pbs_fixed_node(mut handles: &mut Vec<JoinHandle<()>>) -> anyhow
         children_cnt: 1,
         ..Default::default()
     });
+    for v in rows {
+        let name = v.name;
+        let name_hash = PbsElement::id(&name);
+        let owner = if v.owner.is_some() {
+            PbsElement::id(&v.owner.unwrap())
+        } else {
+            0
+        };
+        let cur: Thing = ("pbs".to_string(), name_hash.to_string()).into();
+        let owner: Thing = ("pbs".to_string(), owner.to_string()).into();
+        eles.push(PbsElement {
+            id: cur.clone(),
+            noun: Some(v.att_type),
+            name,
+            owner: owner.clone(),
+            refno: None,
+            children_cnt: 0,
+        });
+
+        edge_results.push(
+            PBSRelate {
+                in_id: cur.clone(),
+                out_id: owner.clone(),
+                order_num: idx,
+            }
+            .to_surreal_relate(&PBS_OWNER),
+        );
+        idx += 1;
+    }
+    (eles, edge_results)
+}
+
+/// 生成pbs固定节点
+pub async fn set_pbs_fixed_node(handles: &mut Vec<JoinHandle<()>>) -> anyhow::Result<()> {
+    let mut workbook: Xlsx<_> = open_workbook("resource/ssc_level.xlsx")?;
+    let range = workbook.worksheet_range("Sheet1")?;
+
+    let mut iter = RangeDeserializerBuilder::new().from_range(&range)?;
+    let mut rows = Vec::new();
     while let Some(result) = iter.next() {
         let v: SscLevel = result?;
         if v.is_valid() {
-            let name = v.name.unwrap();
-            let name_hash = PbsElement::id(&name);
-            let owner = if v.owner.is_some() {
-                PbsElement::id(&v.owner.unwrap())
-            } else {
-                0
-            };
-            let cur: Thing = ("pbs".to_string(), name_hash.to_string()).into();
-            let owner: Thing = ("pbs".to_string(), owner.to_string()).into();
-            eles.push(PbsElement {
-                id: cur.clone(),
-                noun: v.att_type.clone(),
-                name,
-                owner: owner.clone(),
-                refno: None,
-                children_cnt: 0,
+            rows.push(PbsFixedRow {
+                name: v.name.unwrap(),
+                att_type: v.att_type.unwrap(),
+                owner: v.owner,
             });
-
-            edge_results.push(
-                PBSRelate {
-                    in_id: cur.clone(),
-                    out_id: owner.clone(),
-                    order_num: idx,
-                }
-                .to_surreal_relate(&PBS_OWNER),
-            );
-            idx += 1;
         }
     }
+    set_pbs_fixed_node_from(rows, handles).await
+}
+
+/// 按调用方给的骨架行生成固定节点，节点 id 与边的编号和 [`set_pbs_fixed_node`] 同一套。
+pub async fn set_pbs_fixed_node_from(
+    rows: Vec<PbsFixedRow>,
+    _handles: &mut Vec<JoinHandle<()>>,
+) -> anyhow::Result<()> {
+    let (eles, edge_results) = pbs_fixed_nodes(rows);
     // 保存树节点
     // let task = tokio::task::spawn(async move {
     dbg!(&eles.len());
@@ -559,9 +588,21 @@ pub async fn set_pbs_room_node(
 /// 返回实际建了节点的房间（名字里读不出层位的不建）。
 pub async fn set_pbs_room_node_from(
     rooms: HashMap<String, BTreeSet<RoomInfo>>,
+    handles: &mut Vec<JoinHandle<()>>,
+) -> anyhow::Result<HashMap<String, BTreeSet<RoomInfo>>> {
+    set_pbs_room_node_under(PBS_FACTORY_ANCHOR, rooms, handles).await
+}
+
+/// 厂房缺省挂在骨架里的这个节点下。
+pub const PBS_FACTORY_ANCHOR: &str = "一号机组";
+
+/// 同 [`set_pbs_room_node_from`]，厂房挂在骨架里叫 `anchor` 的节点下。
+pub async fn set_pbs_room_node_under(
+    anchor: &str,
+    rooms: HashMap<String, BTreeSet<RoomInfo>>,
     _handles: &mut Vec<JoinHandle<()>>,
 ) -> anyhow::Result<HashMap<String, BTreeSet<RoomInfo>>> {
-    let nodes = pbs_room_nodes(rooms);
+    let nodes = pbs_room_nodes(rooms, anchor);
     if let Err(e) = insert_pe_into_table_with_chunks(&SUL_DB, &PBS_TABLE, nodes.elements).await {
         dbg!(&e.to_string());
     }
@@ -578,13 +619,13 @@ struct PbsRoomNodes {
     written: HashMap<String, BTreeSet<RoomInfo>>,
 }
 
-/// 房间清单 → 厂房、安装层位 / 安装分区、层位、房间节点与边。
-fn pbs_room_nodes(rooms: HashMap<String, BTreeSet<RoomInfo>>) -> PbsRoomNodes {
+/// 房间清单 → 厂房、安装层位 / 安装分区、层位、房间节点与边。厂房挂在骨架里叫 `anchor` 的节点下。
+fn pbs_room_nodes(rooms: HashMap<String, BTreeSet<RoomInfo>>, anchor: &str) -> PbsRoomNodes {
     let mut result = Vec::new();
     let mut relate_result = Vec::new();
     let mut name_set = HashSet::new();
-    name_set.insert("一号机组".to_string());
-    let first_jizhu: Thing = ("pbs".to_string(), PbsElement::id("一号机组").to_string()).into();
+    name_set.insert(anchor.to_string());
+    let first_jizhu: Thing = ("pbs".to_string(), PbsElement::id(anchor).to_string()).into();
     let mut written = HashMap::new();
     // 厂房按名字排：序号进边 id，每次重建的兄弟顺序要一样
     let mut factories: Vec<_> = rooms.into_iter().collect();
@@ -728,14 +769,45 @@ fn room_major_codes(level: &[(String, Vec<String>)]) -> Vec<(&str, u32, Vec<(&st
 /// 保存房间下的专业
 pub async fn set_pbs_room_major_node(
     rooms: &HashMap<String, BTreeSet<RoomInfo>>,
-    mut handles: &mut Vec<JoinHandle<()>>,
+    handles: &mut Vec<JoinHandle<()>>,
 ) -> anyhow::Result<()> {
-    let mut result = Vec::new();
-    let mut relate_result = Vec::new();
     // 获取 pdms site 和 zone 对应的专业代码
     let pdms_level = get_room_level_from_excel_refactor().await?;
-    let major_map = pdms_level.name_map;
-    let layout = room_major_codes(&pdms_level.level);
+    let names: HashMap<String, String> = pdms_level.name_map.into_iter().collect();
+    set_pbs_room_major_node_from(rooms, &pdms_level.level, &names, handles).await
+}
+
+/// 按调用方给的专业、子专业生成房间下的专业节点：`level` 是（专业码, 它的子专业码），`names` 是码 → 显示名。
+/// 节点 id 与边的编号和 [`set_pbs_room_major_node`] 同一套；`names` 里没有的码不建。
+pub async fn set_pbs_room_major_node_from(
+    rooms: &HashMap<String, BTreeSet<RoomInfo>>,
+    level: &[(String, Vec<String>)],
+    names: &HashMap<String, String>,
+    _handles: &mut Vec<JoinHandle<()>>,
+) -> anyhow::Result<()> {
+    let (result, relate_result) = pbs_room_major_nodes(rooms, level, names);
+    // 保存树节点
+    // let task = tokio::task::spawn(async move {
+    if let Err(e) = insert_pe_into_table_with_chunks(&SUL_DB, &PBS_TABLE, result).await {
+        dbg!(&e.to_string());
+    }
+    if let Err(e) = insert_relate_to_table(&SUL_DB, relate_result).await {
+        dbg!(&e.to_string());
+    }
+    // });
+    // handles.push(task);
+    Ok(())
+}
+
+/// 每间房下的专业、子专业节点与 `pbs_owner` 边。
+fn pbs_room_major_nodes(
+    rooms: &HashMap<String, BTreeSet<RoomInfo>>,
+    level: &[(String, Vec<String>)],
+    major_map: &HashMap<String, String>,
+) -> (Vec<PbsElement>, Vec<String>) {
+    let mut result = Vec::new();
+    let mut relate_result = Vec::new();
+    let layout = room_major_codes(level);
     for (_, room) in rooms {
         for r in room {
             // 用房间码算 id：构件段按 `hash(房间码 + 专业)` 找父节点
@@ -752,7 +824,7 @@ pub async fn set_pbs_room_major_node(
                 result.push(PbsElement {
                     id: site_id.clone(),
                     owner: room_id.clone(),
-                    name: site_major.value().to_string(),
+                    name: site_major.to_string(),
                     ..Default::default()
                 });
                 relate_result.push(
@@ -773,7 +845,7 @@ pub async fn set_pbs_room_major_node(
                     result.push(PbsElement {
                         id: zone_id.clone(),
                         owner: site_id.clone(),
-                        name: zone_major.value().to_string(),
+                        name: zone_major.to_string(),
                         ..Default::default()
                     });
                     relate_result.push(
@@ -788,17 +860,7 @@ pub async fn set_pbs_room_major_node(
             }
         }
     }
-    // 保存树节点
-    // let task = tokio::task::spawn(async move {
-    if let Err(e) = insert_pe_into_table_with_chunks(&SUL_DB, &PBS_TABLE, result).await {
-        dbg!(&e.to_string());
-    }
-    if let Err(e) = insert_relate_to_table(&SUL_DB, relate_result).await {
-        dbg!(&e.to_string());
-    }
-    // });
-    // handles.push(task);
-    Ok(())
+    (result, relate_result)
 }
 
 /// 获取所有赋过专业值的site
@@ -819,8 +881,20 @@ async fn query_all_zone_with_major() -> anyhow::Result<Vec<PbsMajorValue>> {
     Ok(result)
 }
 
+/// 支架下面只有 STRU、不用找 REST 的子专业（缺省）。
+pub const PBS_STRU_ONLY_ZONES: [&str; 3] = ["HVACSU", "ELEMSU", "ELELSU"];
+
 /// 保存房间下节点所属的专业
-pub async fn set_pbs_node(mut handles: &mut Vec<JoinHandle<()>>) -> anyhow::Result<()> {
+pub async fn set_pbs_node(handles: &mut Vec<JoinHandle<()>>) -> anyhow::Result<()> {
+    let stru_only: Vec<String> = PBS_STRU_ONLY_ZONES.iter().map(|code| code.to_string()).collect();
+    set_pbs_node_with(&stru_only, handles).await
+}
+
+/// 同 [`set_pbs_node`]，「支架下面只有 STRU」的子专业由调用方给。
+pub async fn set_pbs_node_with(
+    stru_only: &[String],
+    mut handles: &mut Vec<JoinHandle<()>>,
+) -> anyhow::Result<()> {
     let zones = query_all_zone_with_major().await?;
     let len = zones.len();
     let mut orders = PbsChildOrder::default();
@@ -862,9 +936,15 @@ pub async fn set_pbs_node(mut handles: &mut Vec<JoinHandle<()>>) -> anyhow::Resu
         match query_filter_deep_children(zone_refno, &["STRU"]).await {
             Ok(stru_refnos) => match query_filter_deep_children(zone_refno, &["REST"]).await {
                 Ok(rest_refnos) => {
-                    if let Err(e) =
-                        set_pbs_supp_and_stru_node(&stru_refnos, &rest_refnos, &zone, &mut orders, &mut handles)
-                            .await
+                    if let Err(e) = set_pbs_supp_and_stru_node(
+                        &stru_refnos,
+                        &rest_refnos,
+                        &zone,
+                        stru_only,
+                        &mut orders,
+                        &mut handles,
+                    )
+                    .await
                     {
                         dbg!(&e.to_string());
                     }
@@ -1050,13 +1130,14 @@ async fn set_pbs_supp_and_stru_node(
     stru_refnos: &[RefnoEnum],
     rest_refnos: &[RefnoEnum],
     zone: &PbsMajorValue,
+    stru_only: &[String],
     orders: &mut PbsChildOrder,
     mut handles: &mut Vec<JoinHandle<()>>,
 ) -> anyhow::Result<()> {
     let mut result = Vec::new();
     let mut relate_result = Vec::new();
     // 这几个支架下面只有STRU，不需要找REST
-    if ["HVACSU", "ELEMSU", "ELELSU"].contains(&zone.major.as_str()) {
+    if stru_only.contains(&zone.major) {
         let pdms_nodes = query_pbs_room_nodes(stru_refnos).await?;
         // 收集 FRMW
         let mut frmws = Vec::new();
@@ -1443,7 +1524,7 @@ fn pbs_room_nodes_follow_the_given_room_list() {
         ),
         ("1LR".to_string(), BTreeSet::from([room("L509", "24381_5112", "1LR-L509")])),
     ]);
-    let nodes = pbs_room_nodes(rooms);
+    let nodes = pbs_room_nodes(rooms, PBS_FACTORY_ANCHOR);
 
     let r162 = nodes.elements.iter().find(|e| e.id == pbs("1RX-R162")).expect("房间节点 id 用房间码");
     assert_eq!(
@@ -1479,7 +1560,7 @@ fn pbs_factories_are_numbered_by_name() {
             (factory.to_string(), BTreeSet::from([room]))
         })
         .collect();
-    let nodes = pbs_room_nodes(rooms);
+    let nodes = pbs_room_nodes(rooms, PBS_FACTORY_ANCHOR);
     let jizhu = pbs("一号机组");
     let mut sorted = factories.to_vec();
     sorted.sort();
@@ -1487,6 +1568,124 @@ fn pbs_factories_are_numbered_by_name() {
         let edge = format!("relate {}->{}:[{},{}]->{}", pbs(factory).to_raw(), PBS_OWNER, jizhu.to_raw(), idx, jizhu.to_raw());
         assert!(nodes.relates.contains(&edge), "厂房按名字编号：{edge}");
     }
+}
+
+#[test]
+fn pbs_room_nodes_hang_factories_under_the_given_anchor() {
+    let pbs = |name: &str| -> Thing { ("pbs".to_string(), PbsElement::id(name).to_string()).into() };
+    let rooms = HashMap::from([(
+        "1RX".to_string(),
+        BTreeSet::from([RoomInfo {
+            name: "R162".to_string(),
+            refno: RefnoEnum::from("24381_1001"),
+            code: "1RX-R162".to_string(),
+        }]),
+    )]);
+    let nodes = pbs_room_nodes(rooms, "二号机组");
+    let factory = nodes.elements.iter().find(|e| e.id == pbs("1RX")).expect("厂房节点");
+    assert_eq!(factory.owner, pbs("二号机组"), "厂房挂在调用方给的节点下");
+    let anchor = pbs("二号机组").to_raw();
+    let edge = format!("relate {}->{}:[{},0]->{}", pbs("1RX").to_raw(), PBS_OWNER, anchor, anchor);
+    assert!(nodes.relates.contains(&edge), "父边也指向它：{edge}");
+    assert!(
+        nodes.elements.iter().all(|e| e.owner != pbs(PBS_FACTORY_ANCHOR)),
+        "不再挂到缺省的一号机组下"
+    );
+}
+
+#[test]
+fn pbs_fixed_nodes_follow_the_given_rows() {
+    let pbs = |name: &str| -> Thing { ("pbs".to_string(), PbsElement::id(name).to_string()).into() };
+    let row = |name: &str, owner: Option<&str>| PbsFixedRow {
+        name: name.to_string(),
+        att_type: "SSC".to_string(),
+        owner: owner.map(str::to_string),
+    };
+    let (elements, relates) = pbs_fixed_nodes(vec![
+        row("总图", None),
+        row("安装厂房", Some("总图")),
+        row("NI", Some("安装厂房")),
+    ]);
+
+    let root: Thing = PBS_ROOT_ID.clone();
+    let names: Vec<&str> = elements.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["/*", "总图", "安装厂房", "NI"], "虚根在最前，后面按行的先后");
+    assert_eq!(elements[0].id, root);
+    assert_eq!(
+        (elements[1].id.clone(), elements[1].owner.clone()),
+        (pbs("总图"), root.clone()),
+        "没有父节点的挂在虚根下"
+    );
+    assert_eq!(
+        (elements[3].id.clone(), elements[3].owner.clone()),
+        (pbs("NI"), pbs("安装厂房")),
+        "节点 id 是名字的哈希，父节点按名字找"
+    );
+    assert_eq!(elements[3].noun.as_deref(), Some("SSC"));
+    let edge = |child: &Thing, parent: &Thing, order: u32| {
+        format!("relate {}->{}:[{},{}]->{}", child.to_raw(), PBS_OWNER, parent.to_raw(), order, parent.to_raw())
+    };
+    assert_eq!(
+        relates,
+        [
+            edge(&pbs("总图"), &root, 0),
+            edge(&pbs("安装厂房"), &pbs("总图"), 1),
+            edge(&pbs("NI"), &pbs("安装厂房"), 2),
+        ],
+        "边的序号整张表连着排"
+    );
+}
+
+#[test]
+fn pbs_room_major_nodes_follow_the_given_codes_and_names() {
+    let pbs = |name: &str| -> Thing { ("pbs".to_string(), PbsElement::id(name).to_string()).into() };
+    let rooms = HashMap::from([(
+        "1RX".to_string(),
+        BTreeSet::from([RoomInfo {
+            name: "R162".to_string(),
+            refno: RefnoEnum::from("24381_1001"),
+            code: "1RX-R162".to_string(),
+        }]),
+    )]);
+    let level = [
+        ("T", vec!["PIPEP"]),
+        ("W", vec!["WATRP"]),
+        ("W", vec!["WATRSU", "NONAME"]),
+        ("X", vec!["XZONE"]),
+    ]
+    .map(|(site, zones)| (site.to_string(), zones.into_iter().map(str::to_string).collect::<Vec<_>>()));
+    let names: HashMap<String, String> = [
+        ("T", "工艺布置专业"),
+        ("PIPEP", "工艺管道"),
+        ("W", "核岛水工"),
+        ("WATRP", "水工管道"),
+        ("WATRSU", "水工支架"),
+        ("XZONE", "专业没有名字的子专业"),
+    ]
+    .into_iter()
+    .map(|(code, name)| (code.to_string(), name.to_string()))
+    .collect();
+    let (elements, relates) = pbs_room_major_nodes(&rooms, &level, &names);
+
+    let found = |id: Thing| elements.iter().find(|e| e.id == id).map(|e| (e.owner.clone(), e.name.clone()));
+    assert_eq!(
+        found(pbs("1RX-R162T")),
+        Some((pbs("1RX-R162"), "工艺布置专业".to_string())),
+        "专业节点 id 是「房间码 + 专业码」，挂在房间下，显示名取调用方给的"
+    );
+    assert_eq!(
+        found(pbs("1RX-R162WATRSU")),
+        Some((pbs("1RX-R162W"), "水工支架".to_string())),
+        "同一个专业码的几组合成一个专业"
+    );
+    assert_eq!(found(pbs("1RX-R162NONAME")), None, "没有显示名的子专业不建");
+    assert_eq!(found(pbs("1RX-R162X")), None, "没有显示名的专业不建");
+    assert_eq!(found(pbs("1RX-R162XZONE")), None, "专业不建，它下面的子专业也不建");
+    assert_eq!(elements.len(), 5, "T、PIPEP、W、WATRP、WATRSU");
+    assert_eq!(relates.len(), elements.len(), "每个节点一条父边");
+    let room = pbs("1RX-R162").to_raw();
+    let edge = format!("relate {}->{}:[{},1]->{}", pbs("1RX-R162W").to_raw(), PBS_OWNER, room, room);
+    assert!(relates.contains(&edge), "专业按第一次出现的先后编号：{edge}");
 }
 
 #[test]
