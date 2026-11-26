@@ -402,6 +402,14 @@ impl PbsChildOrder {
     }
 }
 
+/// PBS 生成函数里出了错只打印、不让这一段失败（各段照旧往下走）；另记一笔，编排方收尾时用
+/// [`crate::take_pbs_write_errors`] 取走写进回执。
+fn swallow_pbs_error(error: &anyhow::Error) {
+    let error = format!("{error:#}");
+    dbg!(&error);
+    crate::note_pbs_write_errors("pbs", [error]);
+}
+
 pub static PBS_ROOT_ID: Lazy<Thing> = Lazy::new(|| Thing::from(("pbs", "0")));
 pub const PBS_STR: &'static str = "PBS";
 
@@ -486,10 +494,10 @@ pub async fn set_pbs_fixed_node_from(
     // let task = tokio::task::spawn(async move {
     dbg!(&eles.len());
     if let Err(e) = insert_pe_into_table_with_chunks(&SUL_DB, &PBS_TABLE, eles).await {
-        dbg!(&e.to_string());
+        swallow_pbs_error(&e);
     }
     if let Err(e) = insert_relate_to_table(&SUL_DB, edge_results).await {
-        dbg!(&e.to_string());
+        swallow_pbs_error(&e);
     }
     // });
     // handles.push(task);
@@ -604,10 +612,10 @@ pub async fn set_pbs_room_node_under(
 ) -> anyhow::Result<HashMap<String, BTreeSet<RoomInfo>>> {
     let nodes = pbs_room_nodes(rooms, anchor);
     if let Err(e) = insert_pe_into_table_with_chunks(&SUL_DB, &PBS_TABLE, nodes.elements).await {
-        dbg!(&e.to_string());
+        swallow_pbs_error(&e);
     }
     if let Err(e) = insert_relate_to_table(&SUL_DB, nodes.relates).await {
-        dbg!(&e.to_string());
+        swallow_pbs_error(&e);
     }
     Ok(nodes.written)
 }
@@ -789,10 +797,10 @@ pub async fn set_pbs_room_major_node_from(
     // 保存树节点
     // let task = tokio::task::spawn(async move {
     if let Err(e) = insert_pe_into_table_with_chunks(&SUL_DB, &PBS_TABLE, result).await {
-        dbg!(&e.to_string());
+        swallow_pbs_error(&e);
     }
     if let Err(e) = insert_relate_to_table(&SUL_DB, relate_result).await {
-        dbg!(&e.to_string());
+        swallow_pbs_error(&e);
     }
     // });
     // handles.push(task);
@@ -913,11 +921,11 @@ pub async fn set_pbs_node_with(
             Ok(bran_refnos) => {
                 // 处理bran
                 if let Err(e) = set_pbs_bran_node(&bran_refnos, &zone, &mut orders, &mut handles).await {
-                    dbg!(&e.to_string());
+                    swallow_pbs_error(&e);
                 }
             }
             Err(e) => {
-                dbg!(&e.to_string());
+                swallow_pbs_error(&e);
             }
         }
         // 处理equi
@@ -925,11 +933,11 @@ pub async fn set_pbs_node_with(
             Ok(equi_refnos) => {
                 // 处理equi
                 if let Err(e) = set_pbs_equi_node(&equi_refnos, &zone, &mut orders, &mut handles).await {
-                    dbg!(&e.to_string());
+                    swallow_pbs_error(&e);
                 }
             }
             Err(e) => {
-                dbg!(&e.to_string());
+                swallow_pbs_error(&e);
             }
         }
         // 处理支吊架
@@ -946,15 +954,15 @@ pub async fn set_pbs_node_with(
                     )
                     .await
                     {
-                        dbg!(&e.to_string());
+                        swallow_pbs_error(&e);
                     }
                 }
                 Err(e) => {
-                    dbg!(&e.to_string());
+                    swallow_pbs_error(&e);
                 }
             },
             Err(e) => {
-                dbg!(&e.to_string());
+                swallow_pbs_error(&e);
             }
         }
     }
@@ -1012,10 +1020,10 @@ async fn set_pbs_bran_node(
 
     // let task = tokio::task::spawn(async move {
     if let Err(e) = insert_pe_into_table_with_chunks(&SUL_DB, &PBS_TABLE, result).await {
-        dbg!(&e.to_string());
+        swallow_pbs_error(&e);
     }
     if let Err(e) = insert_relate_to_table(&SUL_DB, relate_result).await {
-        dbg!(&e.to_string());
+        swallow_pbs_error(&e);
     }
     // });
     // handles.push(task);
@@ -1077,10 +1085,10 @@ async fn set_pbs_equi_node(
     }
     // let task = tokio::task::spawn(async move {
     if let Err(e) = insert_pe_into_table_with_chunks(&SUL_DB, &PBS_TABLE, result).await {
-        dbg!(&e.to_string());
+        swallow_pbs_error(&e);
     }
     if let Err(e) = insert_relate_to_table(&SUL_DB, relate_result).await {
-        dbg!(&e.to_string());
+        swallow_pbs_error(&e);
     }
     // });
     // handles.push(task);
@@ -1325,10 +1333,10 @@ async fn set_pbs_supp_and_stru_node(
     }
     // let task = tokio::task::spawn(async move {
     if let Err(e) = insert_pe_into_table_with_chunks(&SUL_DB, &PBS_TABLE, result).await {
-        dbg!(&e.to_string());
+        swallow_pbs_error(&e);
     }
     if let Err(e) = insert_relate_to_table(&SUL_DB, relate_result).await {
-        dbg!(&e.to_string());
+        swallow_pbs_error(&e);
     }
     // });
     // handles.push(task);
@@ -1370,6 +1378,7 @@ async fn query_pbs_room_nodes(refnos: &[RefnoEnum]) -> anyhow::Result<Vec<PBSRoo
         Err(e) => {
             dbg!(sql);
             dbg!(&e);
+            crate::note_pbs_write_errors("query_pbs_room_nodes", [e.to_string()]);
         }
     }
     Ok(vec![])
@@ -1407,7 +1416,7 @@ pub async fn execute_save_pbs(rx: mpsc::Receiver<SaveDatabaseChannelMsg>) -> any
             // 保存table数据
             SaveDatabaseChannelMsg::InsertSql(table_name, sql) => {
                 if let Err(e) = insert_into_table(&SUL_DB, &table_name, &sql).await {
-                    dbg!(&e.to_string());
+                    swallow_pbs_error(&e);
                 }
             }
             SaveDatabaseChannelMsg::InsertPbsElements(table, eles) => {
@@ -1420,7 +1429,7 @@ pub async fn execute_save_pbs(rx: mpsc::Receiver<SaveDatabaseChannelMsg>) -> any
             // 保存 relate
             SaveDatabaseChannelMsg::InsertRelateSql(relate_sql) => {
                 if let Err(e) = insert_relate_to_table(&SUL_DB, relate_sql).await {
-                    dbg!(&e.to_string());
+                    swallow_pbs_error(&e);
                 }
             }
             SaveDatabaseChannelMsg::Quit => {
@@ -1710,6 +1719,21 @@ fn equi_children_keep_a_sube_that_has_no_children() {
     let ids: Vec<String> = result.iter().map(|e| e.id.id.to_raw()).collect();
     assert_eq!(ids, ["24381_2", "24381_4", "24381_3", "24381_5"], "没有子节点的 SUBE（24381_5）也写节点");
     assert_eq!(relates.len(), result.len(), "每个节点一条父边，没有指向空节点的边");
+}
+
+#[test]
+fn pbs_write_errors_count_every_error_and_keep_the_first_few() {
+    let mut errors = crate::PbsWriteErrors::default();
+    errors.note("pbs", ["第一条".to_string(), "第二条".to_string()]);
+    errors.note("relate", (3..=8).map(|n| format!("第 {n} 条")));
+    assert_eq!(errors.count, 8, "每一条都计数");
+    assert_eq!(
+        errors.samples,
+        ["pbs: 第一条", "pbs: 第二条", "relate: 第 3 条", "relate: 第 4 条", "relate: 第 5 条"],
+        "原文只留最先的几条，带着当时在做什么"
+    );
+    errors.note("pbs", Vec::<String>::new());
+    assert_eq!(errors.count, 8, "没有错误不计");
 }
 
 #[test]

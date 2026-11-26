@@ -1371,6 +1371,54 @@ pub async fn insert_into_table(db: &Surreal<Any>, table: &str, value: &str) -> a
     Ok(())
 }
 
+/// PBS 生成函数里被吞掉的错误。语句级的错误在下面两个写库函数里只打印、照样返回 `Ok`（各段靠它往下走），这里另记
+/// 条数和最先的几条原文：编排方开工前 [`reset_pbs_write_errors`]、收尾 [`take_pbs_write_errors`]，写进它自己的回执。
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct PbsWriteErrors {
+    pub count: u64,
+    /// 最先的几条：「在做什么: 报错原文」
+    pub samples: Vec<String>,
+}
+
+/// [`PbsWriteErrors::samples`] 留几条。
+const PBS_WRITE_ERROR_SAMPLES: usize = 5;
+
+impl PbsWriteErrors {
+    /// 记一批。`what` 是在做什么（写哪张表、查什么），`errors` 是各条的报错原文。
+    pub fn note(&mut self, what: &str, errors: impl IntoIterator<Item = String>) {
+        for error in errors {
+            self.count += 1;
+            if self.samples.len() < PBS_WRITE_ERROR_SAMPLES {
+                self.samples.push(format!("{what}: {error}"));
+            }
+        }
+    }
+}
+
+static PBS_WRITE_ERRORS: std::sync::LazyLock<std::sync::Mutex<PbsWriteErrors>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(PbsWriteErrors::default()));
+
+fn pbs_write_errors() -> std::sync::MutexGuard<'static, PbsWriteErrors> {
+    PBS_WRITE_ERRORS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// 清零：一趟 PBS 重建开工前调。
+pub fn reset_pbs_write_errors() {
+    *pbs_write_errors() = PbsWriteErrors::default();
+}
+
+/// 取走并清零：一趟 PBS 重建收尾时调。
+pub fn take_pbs_write_errors() -> PbsWriteErrors {
+    std::mem::take(&mut *pbs_write_errors())
+}
+
+/// 记一批被吞掉的 PBS 错误（写库或查询）。
+pub fn note_pbs_write_errors(what: &str, errors: impl IntoIterator<Item = String>) {
+    pbs_write_errors().note(what, errors);
+}
+
 pub async fn insert_pe_into_table_with_chunks(
     db: &Surreal<Any>,
     table: &str,
@@ -1384,6 +1432,7 @@ pub async fn insert_pe_into_table_with_chunks(
         let mut error = r.take_errors();
         if !error.is_empty() {
             dbg!(&error);
+            note_pbs_write_errors(table, error.values().map(|error| error.to_string()));
         }
     }
     Ok(())
@@ -1422,6 +1471,7 @@ pub async fn insert_relate_to_table(db: &Surreal<Any>, value: Vec<String>) -> an
     // }
     if !error.is_empty() {
         dbg!(&error);
+        note_pbs_write_errors("relate", error.values().map(|error| error.to_string()));
     }
     Ok(())
 }
