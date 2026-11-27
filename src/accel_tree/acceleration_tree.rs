@@ -530,7 +530,7 @@ impl AccelerationTree {
                     continue;
                 }
                 let trans = g.world_trans * inst.transform;
-                let Some(tri_mesh) = mesh.get_tri_mesh(trans.compute_matrix()) else {
+                let Some(tri_mesh) = mesh.get_tri_mesh(trans.to_matrix()) else {
                     log::warn!("射线精筛：三角网格构建失败（索引不足 3） refno={refno:?} path={path}");
                     continue;
                 };
