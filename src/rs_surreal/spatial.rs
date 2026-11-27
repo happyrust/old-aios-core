@@ -217,12 +217,12 @@ pub async fn get_world_transform(refno: RefnoEnum) -> anyhow::Result<Option<Tran
     if super::direct::active_direct_reads().is_some() {
         return get_world_mat4_impl(refno, false)
             .await
-            .map(|m| m.map(|x| Transform::from_matrix(x.as_mat4())));
+            .map(|m| m.map(|x| crate::transform_from_mat4(x.as_mat4())));
     }
     if super::staging::active_staging_reads().is_some() {
         return get_world_mat4_impl(refno, false)
             .await
-            .map(|m| m.map(|x| Transform::from_matrix(x.as_mat4())));
+            .map(|m| m.map(|x| crate::transform_from_mat4(x.as_mat4())));
     }
     get_world_transform_cached(refno).await
 }
@@ -233,7 +233,7 @@ pub(crate) async fn get_world_transform_cached(
 ) -> anyhow::Result<Option<Transform>> {
     get_world_mat4(refno, false)
         .await
-        .map(|m| m.map(|x| Transform::from_matrix(x.as_mat4())))
+        .map(|m| m.map(|x| crate::transform_from_mat4(x.as_mat4())))
 }
 
 //获得世界坐标系

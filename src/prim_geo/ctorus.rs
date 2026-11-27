@@ -8,6 +8,7 @@ use crate::shape::pdms_shape::{BrepShapeTrait, PlantMesh, RsVec3, TRI_TOL, Verif
 use crate::tool::float_tool::hash_f32;
 use crate::types::attmap::AttrMap;
 use bevy_ecs::prelude::*;
+use crate::types::TransformExt;
 use bevy_transform::prelude::Transform;
 use glam::{DVec2, DVec3, Quat, Vec3};
 use serde::{Deserialize, Serialize};
