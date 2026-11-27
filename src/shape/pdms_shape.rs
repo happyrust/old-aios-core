@@ -329,7 +329,7 @@ dyn_clone::clone_trait_object!(BrepShapeTrait);
     Default,
     Debug,
 )]
-pub struct RsVec3(pub Vec3);
+pub struct RsVec3(#[with(crate::rkyv_glam::GlamArchive)] pub Vec3);
 
 impl RsVec3 {
     pub fn gen_hash(&self) -> u64 {

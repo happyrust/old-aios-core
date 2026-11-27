@@ -26,12 +26,16 @@ use std::hash::Hasher;
     rkyv::Serialize,
 )]
 pub struct SCTorus {
+    #[with(crate::rkyv_glam::GlamArchive)]
     pub paax_pt: Vec3,
     //A Axis point
+    #[with(crate::rkyv_glam::GlamArchive)]
     pub paax_dir: Vec3, //A Axis Direction
 
+    #[with(crate::rkyv_glam::GlamArchive)]
     pub pbax_pt: Vec3,
     //B Axis point
+    #[with(crate::rkyv_glam::GlamArchive)]
     pub pbax_dir: Vec3, //B Axis Direction
 
     pub pdia: f32,

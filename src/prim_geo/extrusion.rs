@@ -23,6 +23,7 @@ use std::hash::{Hash, Hasher};
 )]
 pub struct Extrusion {
     //xy 为坐标，z为倒角切半径
+    #[with(rkyv::with::Map<rkyv::with::Map<crate::rkyv_glam::GlamArchive>>)]
     pub verts: Vec<Vec<Vec3>>,
     pub height: f32,
     pub cur_type: CurveType,

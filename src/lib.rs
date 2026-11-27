@@ -90,6 +90,7 @@ pub mod types;
 
 pub mod material;
 pub mod math;
+pub mod rkyv_glam;
 pub mod room;
 
 pub mod file_helper;

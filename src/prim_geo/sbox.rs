@@ -17,7 +17,9 @@ use serde::{Deserialize, Serialize};
     rkyv::Serialize,
 )]
 pub struct SBox {
+    #[with(crate::rkyv_glam::GlamArchive)]
     pub center: Vec3,
+    #[with(crate::rkyv_glam::GlamArchive)]
     pub size: Vec3,
 }
 
