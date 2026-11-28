@@ -38,7 +38,9 @@ dashmap = { version = "=7.0.0-rc2", features = ["serde"] }
 hexasphere = "19.0"
 anyhow = "1.0.57"
 #lyon = "1.0.0"
-nalgebra = { git = "https://gitee.com/happydpc/nalgebra", features = [
+# nalgebra 0.33 的 fork，`glam-0.33` 分支：在上游 0.33 上补了 glam 0.33 的互转特性（`glam033` / `convert-glam033`）。
+# 2026-11-29 起用 GitHub 上的那一份并钉到提交（原先指 gitee.com/happydpc/nalgebra 的默认分支，那上面没有这两个特性）。
+nalgebra = { git = "https://github.com/happyrust/nalgebra", rev = "b1ac7e0f4c0bd4ed347f03d18bf8a731c3b34518", features = [
     "serde",
     "rkyv",
     "glam033",
@@ -127,7 +129,8 @@ downcast-rs = "1.2.0"
 futures = "0.3.30"
 evalexpr = "12.0.1"
 serde_repr = "0.1.19"
-rust-ploop-processor = { git = "https://gitee.com/happydpc/rust-ploop-processor", package = "rust-ploop-processor"}
+# `glam-0.33` 分支（只把 glam 从 0.29 跟到 0.33）；2026-11-29 起用 GitHub 上的那一份并钉到提交。
+rust-ploop-processor = { git = "https://github.com/happyrust/rust-ploop-processor", rev = "8c54e6e279bc0f31ee2657c9b9f82d23ba7e5b51", package = "rust-ploop-processor"}
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { version = "1", features = ["rt-multi-thread"] }
@@ -161,3 +164,9 @@ surrealdb = { git = "https://gitee.com/happydpc/surrealdb", default-features = f
 
 #[patch."https://gitee.com/happydpc/surrealdb.git"]
 #surrealdb = { path = "../../surrealdb/crates/sdk" }
+
+# parry（gitee 上的 fork，上面 parry3d / parry2d 两行）自己的清单里 nalgebra 还指着 gitee.com/happydpc/nalgebra。
+# 单独编本仓时，这一段把它并到上面钉住的同一个提交上，依赖图里只留一份 nalgebra。
+# 本仓被别的工作区当依赖引用时 cargo 不读这一段，要以那个工作区根清单里的 [patch] 为准。
+[patch."https://gitee.com/happydpc/nalgebra"]
+nalgebra = { git = "https://github.com/happyrust/nalgebra", rev = "b1ac7e0f4c0bd4ed347f03d18bf8a731c3b34518" }
