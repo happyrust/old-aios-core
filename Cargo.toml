@@ -13,7 +13,6 @@ default = [
 # 网格转换（PlantMesh -> bevy Mesh）。Bevy 0.17 起 Mesh 在 bevy_mesh、RenderAssetUsages 在 bevy_asset，
 # 不必再拖整个 bevy_render。
 render = ["dep:bevy_mesh", "dep:bevy_asset"]
-manifold = ["dep:manifold-sys"]
 gen_model = []
 debug_expr = []
 debug_wire = []
@@ -135,7 +134,6 @@ rust-ploop-processor = { git = "https://github.com/happyrust/rust-ploop-processo
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { version = "1", features = ["rt-multi-thread"] }
 redb = "1.4.0"
-manifold-sys = { git = "https://gitee.com/happydpc/manifold-sys", optional = true }
 sqlx = { version = "0.7.4", default-features = false, features = [
     "runtime-async-std-rustls",
     "rust_decimal",

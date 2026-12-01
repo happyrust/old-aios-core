@@ -1,5 +1,3 @@
-#[cfg(all(feature = "gen_model", feature = "manifold"))]
-use crate::csg::manifold::*;
 use crate::parsed_data::geo_params_data::PdmsGeoParam;
 use crate::prim_geo::wire::*;
 use crate::shape::pdms_shape::{BrepShapeTrait, PlantMesh, RsVec3, TRI_TOL, VerifiedShape};

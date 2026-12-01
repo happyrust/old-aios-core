@@ -30,7 +30,6 @@ pub mod parse;
 pub mod bevy_types;
 pub mod cache;
 pub mod consts;
-pub mod csg;
 pub mod error;
 pub mod geom_types;
 pub mod table_const;
