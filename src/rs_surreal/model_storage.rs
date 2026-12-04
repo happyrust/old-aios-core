@@ -1,28 +1,45 @@
-//! 数据库架构版本号。
+//! 数据库统一版本台账（`storage_version:current`）。
 //!
 //! ## 为什么要这个号
 //!
 //! 整个数据库的模型面（`pe` / `inst_relate` / `pe_ptset` / `dbnum_watermark` …）行形状会随
 //! 版本演进：字段增删、键的语义变化、坐标单位或参考系变化。读侧如果按新形状去读一份老库，
 //! 得到的是「查不到」「空集」「0.0」这类静默错误——比报错难查得多。
-//! 这个号回答的只有一句：**当前进程读不读得懂这份数据库的架构**。
+//! `version` 回答的是：**当前进程读不读得懂这份数据库的模型存储架构**；
+//! 同表同时承载 SurrealQL 函数集架构元信息（`schema_version`、`room_variant`、
+//! `scripts`、`scripts_sha256`、`applied_by`、`schema_updated_at`）与内嵌版本变更日志
+//! （`changelog` 数组）。
 //!
-//! ## 落在哪：整库一条记录
+//! ## 落在哪：整库一张表、单条融合记录
 //!
 //! 表 `storage_version`，只有一条记录 [`STORAGE_VERSION_RECORD`]：
 //!
 //! ```text
 //! storage_version:current = {
-//!     version: 1,          // 数据库架构版本，与 MODEL_STORAGE_VERSION 同值
-//!     shape:   "…",        // 这一版的架构说明（人读）
-//!     rebuild: "…",        // 改版本号之后必须做的事（人读）
+//!     // 模型存储形状分区（仅在全库初始化完成或全范围升级完成后由 write_storage_version_record 写入；
+//!     // init_surreal_schema_on 不得触碰这几格，避免空库/老库被误判为已升级）
+//!     version:            1,      // 模型存储架构版本，与 MODEL_STORAGE_VERSION 同值
+//!     shape:              "…",    // 这一版的行形状说明（人读）
+//!     rebuild:            "…",    // 改版本号之后必须做的事（人读）
+//!     storage_updated_at: "...",  // 最近一次写入存储形状版本的时间
+//!
+//!     // SurrealQL 架构分区（仅由 init_surreal_schema_on 经 UPSERT ... SET 更新；
+//!     // write_storage_version_record 必须使用 MERGE 而非 CONTENT，互不覆盖）
+//!     schema_version:     5,      // 当前 SurrealQL 架构版本号（CURRENT_SCHEMA_VERSION）
+//!     room_variant:       "hd",   // fn::room_code 口径（"hd" | "hh"）
+//!     scripts:            [...],  // 内置 SurrealQL 脚本清单
+//!     scripts_sha256:     "…",    // 脚本集指纹
+//!     applied_by:         "…",    // 写入程序标识
+//!     schema_updated_at:  "...",  // 最近一次初始化/升级 SurrealQL 架构的时间
+//!     changelog:          [...],  // 内嵌架构变更日志数组，按 version 升序排列
 //! }
 //! ```
 //!
-//! 这是整个数据库共用的一份约定，不是某张表、也不是某个 dbnum 的属性：
-//! 同一份代码写出来的库不会有第二种架构。所以只有这一条记录，没有逐库、也没有逐行的副本。
-//! 版本只在进程启动时全局核对一次，运行期不对任何表、任何查询做版本判断。
-//! 不匹配的出路是 aios-database 的升级入口
+//! 写入纪律：两个分区共用一条 `storage_version:current` 记录，因此所有写侧都必须使用
+//! `UPSERT ... SET` 或 `UPSERT ... MERGE`，禁止使用 `UPSERT ... CONTENT` 整条覆写。
+//! 这是整个数据库共用的一份约定，不是某张表、也不是某个 dbnum 的属性。
+//! 存储版本只在进程启动时全局核对一次，运行期不对任何表、任何查询做版本判断。
+//! 存储形状不匹配的出路是 aios-database 的升级入口
 //! （`POST /api/v1/storage-version/upgrade`），不是逐库 `model/rebuild`。
 //!
 //! ## 三条正交的版本轴（不要混用）

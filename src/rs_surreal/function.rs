@@ -1,20 +1,22 @@
 use crate::SUL_DB;
+use crate::rs_surreal::model_storage::{STORAGE_VERSION_RECORD, STORAGE_VERSION_TABLE};
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::PathBuf;
 use surrealdb::Connection;
 use surrealdb::Surreal;
 use surrealdb::engine::any::Any;
 
-/// 数据库架构元信息表（单行 `surreal_schema_meta:current`）。
-pub const SCHEMA_META_TABLE: &str = "surreal_schema_meta";
-/// 数据库架构版本变更日志表（每版一行 `surreal_schema_changelog:<version>`）。
-pub const SCHEMA_CHANGELOG_TABLE: &str = "surreal_schema_changelog";
+/// 已退役的旧版 SurrealQL 架构元信息表（仅用于迁移期读取与 `REMOVE TABLE IF EXISTS` 清理）。
+const LEGACY_SCHEMA_META_TABLE: &str = "surreal_schema_meta";
+/// 已退役的旧版 SurrealQL 架构变更日志表（仅用于迁移期读取与 `REMOVE TABLE IF EXISTS` 清理）。
+const LEGACY_SCHEMA_CHANGELOG_TABLE: &str = "surreal_schema_changelog";
 /// 当前数据库 SurrealQL 架构版本号（单调递增）。
-pub const CURRENT_SCHEMA_VERSION: u32 = 4;
+pub const CURRENT_SCHEMA_VERSION: u32 = 5;
 
-/// 单条架构版本变更记录（编译期权威声明，初始化时写入 `surreal_schema_changelog`）。
+/// 单条架构版本变更记录（编译期权威声明，初始化时写入 `storage_version:current.changelog`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct SchemaChangelogEntry {
     pub version: u32,
@@ -52,6 +54,13 @@ pub const SCHEMA_CHANGELOG: &[SchemaChangelogEntry] = &[
         date: "2026-12-04",
         title: "多跳 SurrealQL 函数全面切换 tree_idx 与下推过滤",
         summary: "新增 fn::ancestors_with_world 与 fn::subtree_depth；fn::subtree 与 fn::find_deep_children_type(s) 改为经 tree_idx_target 直查键并把 noun 过滤下推至区间扫描；fn::tree_idx_ready / fn::tree_idx_db_ready 兼容 applied_sesno ?? sesno；fn::room_code（hd/hh）与 fn::room_height / fn::room_top_height 2~3 跳遍历接入 tree_idx。",
+        breaking: false,
+    },
+    SchemaChangelogEntry {
+        version: 5,
+        date: "2026-12-04",
+        title: "统一数据库版本台账至 storage_version:current 单表内嵌结构",
+        summary: "将 surreal_schema_meta、surreal_schema_changelog 与 storage_version 融合为单表 storage_version:current；存储形状字段（version/shape/rebuild）与 SurrealQL 架构字段（schema_version/room_variant/scripts/scripts_sha256/changelog）分区共存并互不覆盖，退役旧表 surreal_schema_meta 与 surreal_schema_changelog。",
         breaking: false,
     },
 ];
@@ -130,8 +139,7 @@ pub const REQUIRED_FUNCTIONS: &[&str] = &[
 pub const REQUIRED_TABLES: &[&str] = &[
     "tree_idx",
     "tree_idx_state",
-    SCHEMA_META_TABLE,
-    SCHEMA_CHANGELOG_TABLE,
+    STORAGE_VERSION_TABLE,
 ];
 
 /// 房间码函数的项目口径。
@@ -201,7 +209,7 @@ impl SchemaInitOptions {
     }
 }
 
-/// 存在数据库 `surreal_schema_meta:current` 中的当前架构版本记录。
+/// 存在数据库 `storage_version:current` 中的当前 SurrealQL 架构元信息（兼容读取旧 `surreal_schema_meta:current`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SchemaMetaRecord {
     pub version: u32,
@@ -215,9 +223,11 @@ pub struct SchemaMetaRecord {
     pub applied_by: String,
     #[serde(default)]
     pub updated_at: Option<String>,
+    #[serde(default)]
+    pub changelog: Vec<StoredSchemaChangelog>,
 }
 
-/// 存在数据库 `surreal_schema_changelog:<version>` 中的单条版本变更记录。
+/// 存在数据库 `storage_version:current.changelog` 中的单条版本变更记录（兼容旧 `surreal_schema_changelog:<version>`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredSchemaChangelog {
     pub version: u32,
@@ -239,7 +249,7 @@ pub struct StoredSchemaChangelog {
 pub enum SchemaCheckStatus {
     /// 架构版本、脚本指纹、房间口径、必需函数/表与探针全部一致。
     Ready,
-    /// 库中尚未写入 `surreal_schema_meta:current`。
+    /// 库中尚未写入 `storage_version:current.schema_version`（且无旧版 `surreal_schema_meta:current`）。
     Uninitialized,
     /// 库中架构版本低于当前代码要求版本。
     Outdated,
@@ -428,45 +438,102 @@ pub fn embedded_scripts_sha256(variant: RoomCodeVariant) -> String {
     sha256_hex(&buf)
 }
 
-/// 读取库中当前的架构元信息（`surreal_schema_meta:current`）。
-pub async fn read_schema_meta_on<C: Connection>(
-    db: &Surreal<C>,
-) -> anyhow::Result<Option<SchemaMetaRecord>> {
-    let sql = format!(
-        "SELECT version, room_variant, scripts, scripts_sha256, applied_by, \
-         IF updated_at = NONE THEN NONE ELSE type::string(updated_at) END AS updated_at \
-         FROM {SCHEMA_META_TABLE}:current;"
-    );
-    let mut response = db
-        .query(sql)
-        .await
-        .context("读取 surreal_schema_meta:current 失败（未送达）")?
-        .check()
-        .context("读取 surreal_schema_meta:current 语句失败")?;
-    let rows: Vec<SchemaMetaRecord> = response
-        .take(0)
-        .context("解码 surreal_schema_meta:current 失败")?;
-    Ok(rows.into_iter().next())
-}
-
-/// 读取库中保存的全部架构版本变更日志，按版本号升序返回。
-pub async fn read_schema_changelog_on<C: Connection>(
+async fn read_legacy_changelog_on<C: Connection>(
     db: &Surreal<C>,
 ) -> anyhow::Result<Vec<StoredSchemaChangelog>> {
     let sql = format!(
         "SELECT version, date, title, summary, breaking, \
          IF applied_at = NONE THEN NONE ELSE type::string(applied_at) END AS applied_at \
-         FROM {SCHEMA_CHANGELOG_TABLE} ORDER BY version ASC;"
+         FROM {LEGACY_SCHEMA_CHANGELOG_TABLE} ORDER BY version ASC;"
     );
     let mut response = db
         .query(sql)
         .await
-        .context("读取 surreal_schema_changelog 失败（未送达）")?
+        .context("读取旧版 surreal_schema_changelog 失败（未送达）")?
         .check()
-        .context("读取 surreal_schema_changelog 语句失败")?;
+        .context("读取旧版 surreal_schema_changelog 语句失败")?;
     response
         .take(0)
-        .context("解码 surreal_schema_changelog 失败")
+        .context("解码旧版 surreal_schema_changelog 失败")
+}
+
+/// 读取库中当前的 SurrealQL 架构元信息（优先 `storage_version:current`，兼容旧版 `surreal_schema_meta:current`）。
+pub async fn read_schema_meta_on<C: Connection>(
+    db: &Surreal<C>,
+) -> anyhow::Result<Option<SchemaMetaRecord>> {
+    let unified_sql = format!(
+        "SELECT schema_version AS version, room_variant, scripts, scripts_sha256, applied_by, \
+         IF schema_updated_at = NONE THEN NONE ELSE type::string(schema_updated_at) END AS updated_at, \
+         changelog ?? [] AS changelog \
+         FROM {STORAGE_VERSION_RECORD} \
+         WHERE schema_version != NONE;"
+    );
+    let mut unified_resp = db
+        .query(unified_sql)
+        .await
+        .context("读取 storage_version:current 架构元信息失败（未送达）")?
+        .check()
+        .context("读取 storage_version:current 架构元信息语句失败")?;
+    let unified_rows: Vec<SchemaMetaRecord> = unified_resp
+        .take(0)
+        .context("解码 storage_version:current 架构元信息失败")?;
+    if let Some(mut meta) = unified_rows.into_iter().next() {
+        meta.changelog.sort_by_key(|entry| entry.version);
+        return Ok(Some(meta));
+    }
+
+    let legacy_sql = format!(
+        "SELECT version, room_variant, scripts, scripts_sha256, applied_by, \
+         IF updated_at = NONE THEN NONE ELSE type::string(updated_at) END AS updated_at \
+         FROM {LEGACY_SCHEMA_META_TABLE}:current;"
+    );
+    let mut legacy_resp = db
+        .query(legacy_sql)
+        .await
+        .context("读取旧版 surreal_schema_meta:current 失败（未送达）")?
+        .check()
+        .context("读取旧版 surreal_schema_meta:current 语句失败")?;
+    let legacy_rows: Vec<SchemaMetaRecord> = legacy_resp
+        .take(0)
+        .context("解码旧版 surreal_schema_meta:current 失败")?;
+    if let Some(mut meta) = legacy_rows.into_iter().next() {
+        meta.changelog = read_legacy_changelog_on(db).await?;
+        meta.changelog.sort_by_key(|entry| entry.version);
+        return Ok(Some(meta));
+    }
+    Ok(None)
+}
+
+/// 读取库中保存的全部架构版本变更日志，按版本号升序返回（优先读内嵌 `storage_version:current.changelog`，兼容旧表）。
+pub async fn read_schema_changelog_on<C: Connection>(
+    db: &Surreal<C>,
+) -> anyhow::Result<Vec<StoredSchemaChangelog>> {
+    #[derive(Deserialize)]
+    struct ChangelogHolder {
+        #[serde(default)]
+        changelog: Option<Vec<StoredSchemaChangelog>>,
+    }
+
+    let sql = format!("SELECT changelog ?? [] AS changelog FROM ONLY {STORAGE_VERSION_RECORD};");
+    let mut response = db
+        .query(sql)
+        .await
+        .context("读取 storage_version:current.changelog 失败（未送达）")?
+        .check()
+        .context("读取 storage_version:current.changelog 语句失败")?;
+    let holder: Option<ChangelogHolder> = response
+        .take(0)
+        .context("解码 storage_version:current.changelog 失败")?;
+    if let Some(mut rows) = holder.and_then(|h| h.changelog)
+        && !rows.is_empty()
+    {
+        rows.sort_by_key(|entry| entry.version);
+        return Ok(rows);
+    }
+
+    let mut legacy = read_legacy_changelog_on(db).await?;
+    legacy.sort_by_key(|entry| entry.version);
+    Ok(legacy)
 }
 
 /// 进程主库版 [`read_schema_changelog_on`]。
@@ -474,49 +541,30 @@ pub async fn read_schema_changelog() -> anyhow::Result<Vec<StoredSchemaChangelog
     read_schema_changelog_on(&SUL_DB).await
 }
 
-fn render_schema_meta_tx(variant: RoomCodeVariant) -> String {
-    let scripts_array = EMBEDDED_SURQL
-        .iter()
-        .map(|(name, _)| format!("'{}'", escape_surql_str(name)))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let sha = embedded_scripts_sha256(variant);
-    let applied_by = format!("aios_core/{}", env!("CARGO_PKG_VERSION"));
-    let mut stmts = Vec::with_capacity(SCHEMA_CHANGELOG.len() + 5);
-    stmts.push("BEGIN TRANSACTION;".to_owned());
-    stmts.push(format!(
-        "DEFINE TABLE IF NOT EXISTS {SCHEMA_META_TABLE} SCHEMALESS;"
-    ));
-    stmts.push(format!(
-        "DEFINE TABLE IF NOT EXISTS {SCHEMA_CHANGELOG_TABLE} SCHEMALESS;"
-    ));
-    for entry in SCHEMA_CHANGELOG {
-        stmts.push(format!(
-            "UPSERT {SCHEMA_CHANGELOG_TABLE}:{} SET \
-             version = {}, date = '{}', title = '{}', summary = '{}', breaking = {}, \
-             applied_at = applied_at ?? time::now();",
-            entry.version,
-            entry.version,
-            escape_surql_str(entry.date),
-            escape_surql_str(entry.title),
-            escape_surql_str(entry.summary),
-            entry.breaking,
-        ));
+fn build_changelog_rows(existing: &[StoredSchemaChangelog]) -> Vec<StoredSchemaChangelog> {
+    let mut prior_applied_at: BTreeMap<u32, String> = BTreeMap::new();
+    for entry in existing {
+        if let Some(ts) = entry.applied_at.as_ref().filter(|s| !s.is_empty()) {
+            prior_applied_at.insert(entry.version, ts.clone());
+        }
     }
-    stmts.push(format!(
-        "UPSERT {SCHEMA_META_TABLE}:current SET \
-         version = {CURRENT_SCHEMA_VERSION}, \
-         room_variant = '{}', \
-         scripts = [{scripts_array}], \
-         scripts_sha256 = '{}', \
-         applied_by = '{}', \
-         updated_at = time::now();",
-        variant.as_str(),
-        escape_surql_str(&sha),
-        escape_surql_str(&applied_by),
-    ));
-    stmts.push("COMMIT TRANSACTION;".to_owned());
-    stmts.join("\n")
+    let now = chrono::Utc::now().to_rfc3339();
+    SCHEMA_CHANGELOG
+        .iter()
+        .map(|entry| StoredSchemaChangelog {
+            version: entry.version,
+            date: entry.date.to_owned(),
+            title: entry.title.to_owned(),
+            summary: entry.summary.to_owned(),
+            breaking: entry.breaking,
+            applied_at: Some(
+                prior_applied_at
+                    .get(&entry.version)
+                    .cloned()
+                    .unwrap_or_else(|| now.clone()),
+            ),
+        })
+        .collect()
 }
 
 async fn load_disk_extras_on<C: Connection>(
@@ -559,17 +607,25 @@ async fn load_disk_extras_on<C: Connection>(
 /// 统一 SurrealQL 初始化入口（显式连接句柄版）。
 ///
 /// 执行顺序：
-/// 1. 降级保护：若库内 `surreal_schema_meta:current.version > CURRENT_SCHEMA_VERSION` 且未开启
+/// 1. 降级保护：若库内当前架构版本高于 `CURRENT_SCHEMA_VERSION` 且未开启
 ///    `allow_downgrade`，直接拒绝覆盖。
 /// 2. 可选站点扩展脚本：若 `opts.disk_extras_dir` 存在，按文件名升序加载 `.surql` 文件；缺失不报错。
 /// 3. 权威内置脚本：按固定顺序灌入 [`EMBEDDED_SURQL`]，并根据 `opts.room_variant` 确保 `fn::room_code` 口径正确。
-/// 4. 写入架构版本与完整变更日志（`surreal_schema_meta:current`、`surreal_schema_changelog:<v>`）。
+/// 4. 通过 `UPSERT storage_version:current SET ...` 写入 SurrealQL 架构字段与内嵌 `changelog`
+///    （不触碰存储形状字段 `version` / `shape` / `rebuild`），并清理退役旧表。
 /// 5. 执行 [`check_surreal_schema_on`] 初始化检查；不通过时直接报错。
 pub async fn init_surreal_schema_on<C: Connection>(
     db: &Surreal<C>,
     opts: &SchemaInitOptions,
 ) -> anyhow::Result<SchemaCheckReport> {
     let existing = read_schema_meta_on(db).await?;
+    let existing_changelog = if let Some(meta) = existing.as_ref()
+        && !meta.changelog.is_empty()
+    {
+        meta.changelog.clone()
+    } else {
+        read_schema_changelog_on(db).await?
+    };
     if let Some(existing) = existing.as_ref()
         && existing.version > CURRENT_SCHEMA_VERSION
         && !opts.allow_downgrade
@@ -629,12 +685,48 @@ pub async fn init_surreal_schema_on<C: Connection>(
         println!("已从二进制内置定义补装缺失的 inst_meta 兼容函数");
     }
 
-    let meta_tx = render_schema_meta_tx(effective_variant);
-    db.query(meta_tx)
+    let scripts: Vec<String> = EMBEDDED_SURQL
+        .iter()
+        .map(|(name, _)| (*name).to_owned())
+        .collect();
+    let scripts_sha256 = embedded_scripts_sha256(effective_variant);
+    let applied_by = format!("aios_core/{}", env!("CARGO_PKG_VERSION"));
+    let changelog_rows = build_changelog_rows(&existing_changelog);
+
+    let update_sql = format!(
+        "BEGIN TRANSACTION;\n\
+         DEFINE TABLE IF NOT EXISTS {STORAGE_VERSION_TABLE} SCHEMALESS;\n\
+         UPSERT {STORAGE_VERSION_RECORD} SET \
+             schema_version = $schema_version, \
+             room_variant = $room_variant, \
+             scripts = $scripts, \
+             scripts_sha256 = $scripts_sha256, \
+             applied_by = $applied_by, \
+             schema_updated_at = time::now(), \
+             changelog = $changelog;\n\
+         COMMIT TRANSACTION;"
+    );
+    db.query(update_sql)
+        .bind(("schema_version", CURRENT_SCHEMA_VERSION))
+        .bind(("room_variant", effective_variant.as_str().to_owned()))
+        .bind(("scripts", scripts))
+        .bind(("scripts_sha256", scripts_sha256))
+        .bind(("applied_by", applied_by))
+        .bind(("changelog", changelog_rows))
         .await
-        .context("写入 surreal_schema_meta / surreal_schema_changelog 失败（未送达）")?
+        .context("写入 storage_version:current 架构元信息与变更日志失败（未送达）")?
         .check()
-        .context("写入 surreal_schema_meta / surreal_schema_changelog 事务失败")?;
+        .context("写入 storage_version:current 架构元信息与变更日志事务失败")?;
+
+    let cleanup_sql = format!(
+        "REMOVE TABLE IF EXISTS {LEGACY_SCHEMA_META_TABLE};\n\
+         REMOVE TABLE IF EXISTS {LEGACY_SCHEMA_CHANGELOG_TABLE};"
+    );
+    db.query(cleanup_sql)
+        .await
+        .context("清理已退役旧版架构表失败（未送达）")?
+        .check()
+        .context("清理已退役旧版架构表失败")?;
 
     let report = check_surreal_schema_on(db, effective_variant).await?;
     if !report.is_ready() {
@@ -672,16 +764,13 @@ pub async fn check_surreal_schema_on<C: Connection>(
     let expected_sha256 = embedded_scripts_sha256(expected_variant);
     let db_meta = read_schema_meta_on(db).await?;
 
-    let changelog_versions: Vec<u32> = db
-        .query(format!(
-            "SELECT VALUE version FROM {SCHEMA_CHANGELOG_TABLE} ORDER BY version ASC;"
-        ))
-        .await
-        .context("读取架构变更日志版本列表失败（未送达）")?
-        .check()
-        .context("读取架构变更日志版本列表失败")?
-        .take(0)
-        .context("解码架构变更日志版本列表失败")?;
+    let mut changelog_versions: Vec<u32> = read_schema_changelog_on(db)
+        .await?
+        .into_iter()
+        .map(|entry| entry.version)
+        .collect();
+    changelog_versions.sort_unstable();
+    changelog_versions.dedup();
 
     let missing_changelog_versions = SCHEMA_CHANGELOG
         .iter()
@@ -717,6 +806,8 @@ pub async fn check_surreal_schema_on<C: Connection>(
         .filter(|name| tables.get(**name).is_none())
         .map(|name| (*name).to_owned())
         .collect::<Vec<_>>();
+    let has_legacy_tables = tables.get(LEGACY_SCHEMA_META_TABLE).is_some()
+        || tables.get(LEGACY_SCHEMA_CHANGELOG_TABLE).is_some();
 
     let probe_sql = "\
         RETURN fn::refno_u64(type::thing('pe','1_1'));\n\
@@ -742,6 +833,7 @@ pub async fn check_surreal_schema_on<C: Connection>(
         Some(meta)
             if meta.room_variant != expected_variant.as_str()
                 || meta.scripts_sha256 != expected_sha256
+                || has_legacy_tables
                 || !missing_functions.is_empty()
                 || !missing_tables.is_empty()
                 || !missing_changelog_versions.is_empty()
@@ -992,6 +1084,38 @@ mod inst_meta_compat_tests {
         let first_applied_at = changelog[0].applied_at.clone();
         assert!(first_applied_at.is_some());
 
+        // 刚初始化 SurrealQL 架构时，不应写入存储形状字段 version（兼容 rs-server 判老库/新库契约）。
+        let storage_ver: Option<u32> = db
+            .query(format!(
+                "SELECT VALUE version FROM ONLY {STORAGE_VERSION_RECORD};"
+            ))
+            .await
+            .expect("query storage_version.version")
+            .check()
+            .expect("check storage_version.version")
+            .take(0)
+            .expect("decode storage_version.version");
+        assert_eq!(
+            storage_ver, None,
+            "init_surreal_schema_on 不得擅自写存储形状字段 version"
+        );
+
+        let mut info_resp = db
+            .query("INFO FOR DB;")
+            .await
+            .expect("info for db")
+            .check()
+            .expect("info check");
+        let info: Option<serde_json::Value> = info_resp.take(0).expect("decode info");
+        let tables = info
+            .as_ref()
+            .and_then(|v| v.get("tables"))
+            .and_then(serde_json::Value::as_object)
+            .expect("tables object");
+        assert!(tables.contains_key(STORAGE_VERSION_TABLE));
+        assert!(!tables.contains_key(LEGACY_SCHEMA_META_TABLE));
+        assert!(!tables.contains_key(LEGACY_SCHEMA_CHANGELOG_TABLE));
+
         // 幂等重跑保留已有 changelog 的 applied_at
         let again = init_surreal_schema_on(&db, &SchemaInitOptions::embedded_only(RoomCodeVariant::Hd))
             .await
@@ -1023,7 +1147,7 @@ mod inst_meta_compat_tests {
 
         // 库内版本高于二进制时，检查报 NewerThanCode 且初始化默认拒绝降级
         db.query(format!(
-            "UPDATE {SCHEMA_META_TABLE}:current SET version = {};",
+            "UPDATE {STORAGE_VERSION_RECORD} SET schema_version = {};",
             CURRENT_SCHEMA_VERSION + 1
         ))
         .await
@@ -1038,6 +1162,98 @@ mod inst_meta_compat_tests {
             .await
             .expect_err("must reject downgrade by default");
         assert!(err.to_string().contains("拒绝降级"), "{err:#}");
+    }
+
+    #[tokio::test]
+    async fn migrates_legacy_v4_tables_into_storage_version_without_clobbering_storage_fields() {
+        let db = mem_db("migrate_legacy_v4").await;
+
+        db.query(
+            r#"
+            UPSERT storage_version:current MERGE {
+                version: 1,
+                shape: 'sh',
+                rebuild: 'rb'
+            };
+            UPSERT surreal_schema_meta:current SET
+                version = 4,
+                room_variant = 'hd',
+                scripts = ['common.surql'],
+                scripts_sha256 = 'old-sha',
+                applied_by = 'aios_core/0.2.0',
+                updated_at = '2026-12-04T08:00:00Z';
+            UPSERT surreal_schema_changelog:1 SET version = 1, date = '2026-08-07', title = 'v1', summary = 's1', breaking = false, applied_at = '2026-08-07T00:00:00Z';
+            UPSERT surreal_schema_changelog:2 SET version = 2, date = '2026-10-30', title = 'v2', summary = 's2', breaking = false, applied_at = '2026-10-30T00:00:00Z';
+            UPSERT surreal_schema_changelog:3 SET version = 3, date = '2026-12-04', title = 'v3', summary = 's3', breaking = false, applied_at = '2026-12-04T01:00:00Z';
+            UPSERT surreal_schema_changelog:4 SET version = 4, date = '2026-12-04', title = 'v4', summary = 's4', breaking = false, applied_at = '2026-12-04T02:00:00Z';
+            "#,
+        )
+        .await
+        .expect("seed legacy v4 reaches db")
+        .check()
+        .expect("seed legacy v4 executes");
+
+        let pre = check_surreal_schema_on(&db, RoomCodeVariant::Hd)
+            .await
+            .expect("check pre-migration");
+        assert_eq!(pre.status, SchemaCheckStatus::Outdated);
+
+        let report = init_surreal_schema_on(&db, &SchemaInitOptions::embedded_only(RoomCodeVariant::Hd))
+            .await
+            .expect("migrate v4 -> v5");
+        assert_eq!(report.status, SchemaCheckStatus::Ready);
+        assert_eq!(report.expected_version, CURRENT_SCHEMA_VERSION);
+
+        #[derive(Deserialize)]
+        struct UnifiedStorageRow {
+            version: Option<u32>,
+            shape: Option<String>,
+            rebuild: Option<String>,
+            schema_version: Option<u32>,
+            room_variant: Option<String>,
+            #[serde(default)]
+            changelog: Vec<StoredSchemaChangelog>,
+        }
+        let row: Option<UnifiedStorageRow> = db
+            .query("SELECT * FROM ONLY storage_version:current;")
+            .await
+            .expect("select unified")
+            .check()
+            .expect("select unified check")
+            .take(0)
+            .expect("decode unified");
+        let row = row.expect("storage_version:current exists");
+        assert_eq!(row.version, Some(1));
+        assert_eq!(row.shape.as_deref(), Some("sh"));
+        assert_eq!(row.rebuild.as_deref(), Some("rb"));
+        assert_eq!(row.schema_version, Some(CURRENT_SCHEMA_VERSION));
+        assert_eq!(row.room_variant.as_deref(), Some("hd"));
+        assert_eq!(row.changelog.len(), SCHEMA_CHANGELOG.len());
+        assert_eq!(
+            row.changelog[0].applied_at.as_deref(),
+            Some("2026-08-07T00:00:00Z")
+        );
+        assert_eq!(
+            row.changelog[3].applied_at.as_deref(),
+            Some("2026-12-04T02:00:00Z")
+        );
+        assert!(row.changelog[4].applied_at.is_some());
+
+        let mut info_resp = db
+            .query("INFO FOR DB;")
+            .await
+            .expect("info for db")
+            .check()
+            .expect("info check");
+        let info: Option<serde_json::Value> = info_resp.take(0).expect("decode info");
+        let tables = info
+            .as_ref()
+            .and_then(|v| v.get("tables"))
+            .and_then(serde_json::Value::as_object)
+            .expect("tables object");
+        assert!(tables.contains_key(STORAGE_VERSION_TABLE));
+        assert!(!tables.contains_key(LEGACY_SCHEMA_META_TABLE));
+        assert!(!tables.contains_key(LEGACY_SCHEMA_CHANGELOG_TABLE));
     }
 
     #[tokio::test]
