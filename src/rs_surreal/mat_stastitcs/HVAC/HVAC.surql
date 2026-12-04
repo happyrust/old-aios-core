@@ -1,13 +1,13 @@
 
 remove function fn::collect_hvac_SITE;
 DEFINE FUNCTION fn::collect_hvac_SITE($pe: record) {
-    let $children = select value in from $pe<-pe_owner.in<-pe_owner[?in.noun='HVAC'].in<-pe_owner[?in.noun='BRAN'];
+    let $children = select value id from fn::subtree_depth($pe, 3, 3) where noun == 'BRAN' && owner.noun == 'HVAC';
     return fn::collect_hvac_brans($children);
 };
 
 remove function fn::collect_hvac_ZONE;
 DEFINE FUNCTION fn::collect_hvac_ZONE($pe: record) {
-    let $children = select value in from $pe<-pe_owner[?in.noun='HVAC'].in<-pe_owner[?in.noun='BRAN'];
+    let $children = select value id from fn::subtree_depth($pe, 2, 2) where noun == 'BRAN' && owner.noun == 'HVAC';
     return fn::collect_hvac_brans($children);
 };
 
@@ -39,7 +39,7 @@ DEFINE FUNCTION fn::collect_hvac_ele($pe: record) {
     } else if $t == 'CAP' {
        return fn::collect_CAP([$pe])[0];
     } else {
-       return;
+       return NONE;
     };
 };
 

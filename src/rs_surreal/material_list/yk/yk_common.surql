@@ -1,11 +1,11 @@
 // 对应根阀编号
 DEFINE FUNCTION fn::yk_pipe_num($pe:record) {
-        let $zone_name = ($pe->pe_owner.out->pe_owner.out.name)[0];
-        let $names = string::split($zone_name,'-');
-        let $pipe_name = if array::len(string::split($zone_name,'-')) < 3 { null } else { string::concat($names[0],'-',$names[2],'-','PIPE')};
+        let $zone_name = fn::ancestors($pe)[2].name;
+        let $names = string::split($zone_name ?: '','-');
+        let $pipe_name = if array::len($names) < 3 { null } else { string::concat($names[0],'-',$names[2],'-','PIPE')};
         return
-        if string::contains($zone_name,'INST') && $pipe_name != NONE {
-            (select <-pe_owner.in<-pe_owner.in<-pe_owner[where in.noun='INST'].out.refno.HREF.refno.NAME as href from pe where name = $pipe_name)
+        if $zone_name != NONE && string::contains($zone_name,'INST') && $pipe_name != NONE {
+            (select (select value owner.refno.HREF.refno.NAME from fn::subtree_depth(id, 3, 3) where noun == 'INST') as href from pe where name = $pipe_name)
         } else {
             ''
         }
@@ -24,22 +24,22 @@ DEFINE FUNCTION fn::find_gy_bran($pe:record) {
     let $forth_level = array::flatten($pe->pe_owner.out.refno.HREF.refno.HREF.refno.HREF.refno.HREF->pe_owner.out);
     let $fivth_level = array::flatten($pe->pe_owner.out.refno.HREF.refno.HREF.refno.HREF.refno.HREF.refno.HREF->pe_owner.out);
 
-    let $first_site = array::flatten($first_level->pe_owner.out->pe_owner.out->pe_owner.out.name)[0];
-    let $second_site =array::flatten($second_level->pe_owner.out->pe_owner.out->pe_owner.out.name)[0];
-    let $third_site = array::flatten($third_level->pe_owner.out->pe_owner.out->pe_owner.out.name)[0];
-    let $forth_site = array::flatten($forth_level->pe_owner.out->pe_owner.out->pe_owner.out.name)[0];
-    let $fivth_site = array::flatten($fivth_level->pe_owner.out->pe_owner.out->pe_owner.out.name)[0];
+    let $first_site = if array::len($first_level) > 0 { fn::ancestors($first_level[0])[3].name } else { NONE };
+    let $second_site = if array::len($second_level) > 0 { fn::ancestors($second_level[0])[3].name } else { NONE };
+    let $third_site = if array::len($third_level) > 0 { fn::ancestors($third_level[0])[3].name } else { NONE };
+    let $forth_site = if array::len($forth_level) > 0 { fn::ancestors($forth_level[0])[3].name } else { NONE };
+    let $fivth_site = if array::len($fivth_level) > 0 { fn::ancestors($fivth_level[0])[3].name } else { NONE };
 
     return
-    if $first_site[0][0] != NONE && string::contains($first_site[0][0],'PIPE') {
+    if $first_site != NONE && string::contains($first_site,'PIPE') {
         return select value $first_level.refno.NAME as r from $pe
-    } else if $second_site[0][0] != NONE && string::contains($second_site[0][0],'PIPE') {
+    } else if $second_site != NONE && string::contains($second_site,'PIPE') {
         return select value $second_level.refno.NAME as r from $pe
-    } else if $third_site[0][0] != NONE && string::contains($third_site[0][0],'PIPE') {
+    } else if $third_site != NONE && string::contains($third_site,'PIPE') {
         return select value $third_level.refno.NAME as r from $pe
-    } else if $forth_site[0][0] != NONE && string::contains($forth_site[0][0],'PIPE') {
+    } else if $forth_site != NONE && string::contains($forth_site,'PIPE') {
         return select value $forth_level.refno.NAME as r from $pe
-    } else if $fivth_site[0][0] != NONE && string::contains($fivth_site[0][0],'PIPE') {
+    } else if $fivth_site != NONE && string::contains($fivth_site,'PIPE') {
         return select value $fivth_level.refno.NAME as r from $pe
     }
 };

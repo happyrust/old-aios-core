@@ -53,7 +53,7 @@ DEFINE FUNCTION fn::hvac_bran_name_splits($pe: record){
 
 remove function fn::hvac_zone_name_splits;
 DEFINE FUNCTION fn::hvac_zone_name_splits($pe: record){
-    return (select value string::split((->pe_owner->pe->pe_owner->pe->pe_owner->pe.name)[0], '-') from $pe)[0];
+    return string::split(fn::ancestors($pe)[3].name ?: '', '-');
 };
 
 remove function fn::hvac_seg_code;

@@ -20,6 +20,8 @@ debug_spatial = []
 web = ["render"]
 sql = []
 hh = []
+project_hd = []
+project_hh = []
 
 
 [dependencies]

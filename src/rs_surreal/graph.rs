@@ -118,7 +118,11 @@ pub async fn query_deep_children_refnos_pbs(refno: Thing) -> anyhow::Result<Vec<
     };
 }
 
-/// ADR-053 direct 读路由。契约 1：过滤不改变原序。
+/// ADR-053 direct 读路由。
+///
+/// 持久层最新版本优先走 `tree_idx`（`fn::subtree` / `fn::find_deep_children_types`，返回索引键序）；
+/// 需要保持 `pe_owner` 成员槽位顺序的调用方（如 `LOOPTS`/`POLOOP`）请使用
+/// [`query_deep_children_refnos`] / [`query_filter_deep_children_atts`]。
 pub async fn query_filter_deep_children(
     refno: RefnoEnum,
     nouns: &[&str],
@@ -129,6 +133,32 @@ pub async fn query_filter_deep_children(
             .query_filter_deep_children(refno, nouns)
             .await;
     }
+    if refno.is_latest() && super::staging::active_staging_reads().is_none() {
+        let pe_key = refno.to_pe_key();
+        let sql = if nouns.is_empty() {
+            format!("select value id from fn::subtree({pe_key}) where deleted != true")
+        } else {
+            let nouns_str = rs_surreal::convert_to_sql_str_array(nouns);
+            format!(
+                "select value id from fn::find_deep_children_types({pe_key}, [{nouns_str}]) where deleted != true"
+            )
+        };
+        match super::staging::data_db().query(&sql).with_stats().await {
+            Ok(mut response) => match response.take::<Vec<RefnoEnum>>(0) {
+                Some((_stats, Ok(result))) => return Ok(result),
+                Some((_stats, Err(e))) => {
+                    log::warn!(
+                        "[tree_idx] query_filter_deep_children 执行 {sql} 失败，改走 pe_owner: {e}"
+                    );
+                }
+                None => {}
+            },
+            Err(e) => {
+                init_query_error(&sql, &e, &std::panic::Location::caller().to_string());
+                return Err(anyhow!(e.to_string()));
+            }
+        }
+    }
     let refnos = query_deep_children_refnos(refno).await?;
     let pe_keys = refnos.into_iter().map(|x| x.to_pe_key()).join(",");
     let nouns_str = rs_surreal::convert_to_sql_str_array(nouns);
@@ -137,19 +167,17 @@ pub async fn query_filter_deep_children(
     } else {
         format!(r#"select value id from [{pe_keys}] where noun in [{nouns_str}]"#)
     };
-    // println!("query_filter_deep_children sql is {}", &sql);
     match super::staging::data_db().query(&sql).with_stats().await {
-        Ok(mut response) => {
-            if let Some((stats, Ok(result))) = response.take::<Vec<RefnoEnum>>(0) {
-                return Ok(result);
-            }
-        }
+        Ok(mut response) => match response.take::<Vec<RefnoEnum>>(0) {
+            Some((_stats, Ok(result))) => Ok(result),
+            Some((_stats, Err(e))) => Err(anyhow!(e.to_string())),
+            None => Ok(vec![]),
+        },
         Err(e) => {
             init_query_error(&sql, &e, &std::panic::Location::caller().to_string());
-            return Err(anyhow!(e.to_string()));
+            Err(anyhow!(e.to_string()))
         }
     }
-    Ok(vec![])
 }
 
 /// ADR-053 direct 读路由。**复合读**：`query_filter_deep_children` 之后逐个取属性，
@@ -223,20 +251,35 @@ pub async fn query_ele_filter_deep_children(
     refno: RefnoEnum,
     nouns: &[&str],
 ) -> anyhow::Result<Vec<SPdmsElement>> {
+    if nouns.is_empty() {
+        return Ok(vec![]);
+    }
+    let nouns_str = rs_surreal::convert_to_sql_str_array(nouns);
+    if refno.is_latest() && super::staging::active_staging_reads().is_none() {
+        let pe_key = refno.to_pe_key();
+        let sql = format!(
+            "select * from fn::find_deep_children_types({pe_key}, [{nouns_str}]) where deleted != true"
+        );
+        let mut response = super::staging::data_db().query(&sql).with_stats().await?;
+        match response.take::<Vec<SPdmsElement>>(0) {
+            Some((_stats, Ok(result))) => return Ok(result),
+            Some((_stats, Err(e))) => {
+                log::warn!(
+                    "[tree_idx] query_ele_filter_deep_children 执行 {sql} 失败，改走 pe_owner: {e}"
+                );
+            }
+            None => {}
+        }
+    }
     let refnos = query_deep_children_refnos(refno).await?;
     let pe_keys = refnos.into_iter().map(|x| x.to_pe_key()).join(",");
-    let nouns_str = rs_surreal::convert_to_sql_str_array(nouns);
     let sql = format!(r#"select * from [{pe_keys}] where noun in [{nouns_str}]"#);
-    // println!("sql is {}", &sql);
-    let mut response = super::staging::data_db()
-        .query(&sql)
-        .with_stats()
-        .await
-        .unwrap();
-    if let Some((stats, Ok(result))) = response.take::<Vec<SPdmsElement>>(0) {
-        return Ok(result);
+    let mut response = super::staging::data_db().query(&sql).with_stats().await?;
+    match response.take::<Vec<SPdmsElement>>(0) {
+        Some((_stats, Ok(result))) => Ok(result),
+        Some((_stats, Err(e))) => Err(anyhow!(e.to_string())),
+        None => Ok(vec![]),
     }
-    Ok(vec![])
 }
 
 /// Represents the SQL query used to retrieve values from a database.
@@ -251,13 +294,29 @@ pub async fn query_filter_deep_children_by_path(
     let nouns_str = rs_surreal::convert_to_sql_str_array(nouns);
     if let Some(relate_sql) = gen_noun_incoming_relate_sql(&end_noun, nouns) {
         let pe_key = refno.to_pe_key();
+        if refno.is_latest() && super::staging::active_staging_reads().is_none() {
+            let sql = format!(
+                "select value refno from fn::find_deep_children_types({pe_key}, [{nouns_str}]) where deleted != true"
+            );
+            let mut response = super::staging::data_db().query(&sql).with_stats().await?;
+            match response.take::<Vec<RefnoEnum>>(0) {
+                Some((_stats, Ok(result))) => return Ok(result),
+                Some((_stats, Err(e))) => {
+                    log::warn!(
+                        "[tree_idx] query_filter_deep_children_by_path 执行 {sql} 失败，改走 pe_owner: {e}"
+                    );
+                }
+                None => {}
+            }
+        }
         let sql = format!(
             "select value refno from array::flatten(object::values(select {relate_sql} from only {pe_key})) where noun in [{nouns_str}]",
         );
-        // println!("sql is {}", &sql);
         let mut response = super::staging::data_db().query(&sql).with_stats().await?;
-        if let Some((stats, Ok(result))) = response.take::<Vec<RefnoEnum>>(0) {
-            return Ok(result);
+        match response.take::<Vec<RefnoEnum>>(0) {
+            Some((_stats, Ok(result))) => return Ok(result),
+            Some((_stats, Err(e))) => return Err(anyhow!(e.to_string())),
+            None => {}
         }
     }
     Ok(vec![])
@@ -280,15 +339,22 @@ pub async fn query_deep_children_refnos_filter_spre(
         return retain_ungenerated(candidates, filter).await;
     }
     let pe_key = refno.to_pe_key();
-    let mut sql = format!(
-        r#"
-            let $a = array::flatten( object::values( select
-                  [id] as p0, <-pe_owner<-(? as p1)<-pe_owner<-(? as p2)<-pe_owner<-(? as p3)<-pe_owner<-(? as p4)<-pe_owner<-(? as p5)<-pe_owner<-(? as p6)<-pe_owner<-(? as p7)<-pe_owner<-(? as p8)<-pe_owner<-(? as p9)<-pe_owner<-(? as p10)<-pe_owner<-(? as p11)
-                   from only {pe_key} ) );
+    let mut sql = if refno.is_latest() && super::staging::active_staging_reads().is_none() {
+        format!(
+            "let $a = fn::subtree({pe_key});\n\
+             select value id from $a.refno where (SPRE.id != none || CATR.id != none)"
+        )
+    } else {
+        format!(
+            r#"
+                let $a = array::flatten( object::values( select
+                      [id] as p0, <-pe_owner<-(? as p1)<-pe_owner<-(? as p2)<-pe_owner<-(? as p3)<-pe_owner<-(? as p4)<-pe_owner<-(? as p5)<-pe_owner<-(? as p6)<-pe_owner<-(? as p7)<-pe_owner<-(? as p8)<-pe_owner<-(? as p9)<-pe_owner<-(? as p10)<-pe_owner<-(? as p11)
+                       from only {pe_key} ) );
 
-            select value id from $a.refno where SPRE.id !=none || CATR.id != none
-        "#,
-    );
+                select value id from $a.refno where (SPRE.id != none || CATR.id != none)
+            "#,
+        )
+    };
     if filter {
         sql.push_str(" and array::len(->inst_relate) = 0 and array::len(->tubi_relate) = 0");
     }
@@ -304,18 +370,30 @@ async fn query_versioned_deep_children_filter_inst(
 ) -> anyhow::Result<Vec<RefnoEnum>> {
     let nouns_str = rs_surreal::convert_to_sql_str_array(nouns);
     let pe_key = refno.to_pe_key();
-    let mut sql = format!(
-        r#"
-            let $a = array::flatten( object::values( select
-                  [id] as p0, <-pe_owner<-(? as p1)<-pe_owner<-(? as p2)<-pe_owner<-(? as p3)
-                  <-pe_owner<-(? as p4)<-pe_owner<-(? as p5)<-pe_owner<-(? as p6)<-pe_owner<-(? as p7)
-                  <-pe_owner<-(? as p8)<-pe_owner<-(? as p9)<-pe_owner<-(? as p10)<-pe_owner<-(? as p11)
-                   from only {pe_key} ) );
+    let use_tree_idx = refno.is_latest() && super::staging::active_staging_reads().is_none();
+    let mut sql = if use_tree_idx {
+        let seed_expr = if nouns.is_empty() {
+            format!("fn::subtree({pe_key})")
+        } else {
+            format!("fn::find_deep_children_types({pe_key}, [{nouns_str}])")
+        };
+        format!(
+            "let $a = {seed_expr};\nselect value refno from $a where deleted != true"
+        )
+    } else {
+        format!(
+            r#"
+                let $a = array::flatten( object::values( select
+                      [id] as p0, <-pe_owner<-(? as p1)<-pe_owner<-(? as p2)<-pe_owner<-(? as p3)
+                      <-pe_owner<-(? as p4)<-pe_owner<-(? as p5)<-pe_owner<-(? as p6)<-pe_owner<-(? as p7)
+                      <-pe_owner<-(? as p8)<-pe_owner<-(? as p9)<-pe_owner<-(? as p10)<-pe_owner<-(? as p11)
+                       from only {pe_key} ) );
 
-            select value refno from $a"#,
-    );
-    let mut add_where = false;
-    if !nouns.is_empty() {
+                select value refno from $a"#,
+        )
+    };
+    let mut add_where = use_tree_idx;
+    if !use_tree_idx && !nouns.is_empty() {
         if !sql.ends_with("where") {
             sql.push_str(" where ");
             add_where = true;
@@ -330,9 +408,7 @@ async fn query_versioned_deep_children_filter_inst(
         }
         sql.push_str("array::len(->inst_relate) = 0 and array::len(->tubi_relate) = 0");
     }
-    // println!("query_deep_children_filter_inst sql is: {}", &sql);
     let mut response = super::staging::data_db().query(&sql).await?;
-    // dbg!(&response);
     let result: Vec<RefnoEnum> = response.take(1)?;
     Ok(result)
 }
@@ -345,22 +421,27 @@ async fn query_deep_children_filter_inst(
 ) -> anyhow::Result<Vec<RefU64>> {
     let nouns_str = rs_surreal::convert_to_sql_str_array(nouns);
     let pe_key = refno.to_pe_key();
-    let mut sql = format!(
-        r#"
-            let $a = array::flatten( object::values( select
-                  [id] as p0, <-pe_owner<-(? as p1)<-pe_owner<-(? as p2)<-pe_owner<-(? as p3)
-                  <-pe_owner<-(? as p4)<-pe_owner<-(? as p5)<-pe_owner<-(? as p6)<-pe_owner<-(? as p7)
-                  <-pe_owner<-(? as p8)<-pe_owner<-(? as p9)<-pe_owner<-(? as p10)<-pe_owner<-(? as p11)
-                   from only {pe_key} ) );
+    let mut sql = if super::staging::active_staging_reads().is_none() {
+        format!(
+            "let $a = fn::find_deep_children_types({pe_key}, [{nouns_str}]);\n\
+             select value refno from $a where deleted != true"
+        )
+    } else {
+        format!(
+            r#"
+                let $a = array::flatten( object::values( select
+                      [id] as p0, <-pe_owner<-(? as p1)<-pe_owner<-(? as p2)<-pe_owner<-(? as p3)
+                      <-pe_owner<-(? as p4)<-pe_owner<-(? as p5)<-pe_owner<-(? as p6)<-pe_owner<-(? as p7)
+                      <-pe_owner<-(? as p8)<-pe_owner<-(? as p9)<-pe_owner<-(? as p10)<-pe_owner<-(? as p11)
+                       from only {pe_key} ) );
 
-            select value refno from $a where noun in [{nouns_str}]"#,
-    );
+                select value refno from $a where noun in [{nouns_str}]"#,
+        )
+    };
     if filter {
         sql.push_str(" and array::len(->inst_relate) = 0 and array::len(->tubi_relate) = 0");
     }
-    // println!("query_deep_children_filter_inst sql is: {}", &sql);
     let mut response = super::staging::data_db().query(&sql).await?;
-    // dbg!(&response);
     let result: Vec<RefU64> = response.take(1)?;
     Ok(result)
 }
@@ -525,6 +606,9 @@ pub async fn query_filter_ancestors(
         .collect::<Vec<_>>()
         .join(",");
     let ancestors = query_ancestor_refnos(refno).await?;
+    if ancestors.is_empty() {
+        return Ok(vec![]);
+    }
     let sql = format!(
         "select value refno from [{}] where refno.TYPE in [{nouns_str}] or refno.TYPEX in [{nouns_str}]",
         ancestors.iter().map(|x| x.to_pe_key()).join(","),

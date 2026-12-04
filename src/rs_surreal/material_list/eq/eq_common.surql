@@ -1,8 +1,7 @@
 -- 查找子集
 remove function fn::find_group_sube_children;
 DEFINE FUNCTION fn::find_group_sube_children($pe:record) {
-    let $children = $pe<-pe_owner[where in.noun = 'SUBE'].in;
-    return $children<-pe_owner.in.refno;
+    return select value refno from fn::subtree_depth($pe, 2, 2) where owner.noun == 'SUBE';
 };
 
 remove function fn::find_group_box_size_and_high_z;

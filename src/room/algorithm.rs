@@ -42,33 +42,129 @@ pub async fn query_all_room_name() -> anyhow::Result<HashMap<String, BTreeSet<Ro
 
 /// 「NAME 含 ARCH 的 SITE」下第三层（SITE → ZONE → STRU → FRMW）、带名字的 FRMW 就是房间。
 ///
-/// 三跳图遍历在 SurrealDB 2.x 上回的是嵌套数组，末尾直接接 `[where ...]` 会过滤落空、查空也不报错
-/// （PBS 房间段因此一行没写），所以先逐层 flatten 成记录列表再按 noun 过滤。
-/// 按语句序号取结果，改动语句条数时记得同步 [`query_all_room_name_on`] 里的 `take`。
-const ROOM_FRMW_SQL: &str = r#"
-    let $sites = (select value REFNO from SITE where NAME != NONE && string::contains(NAME, 'ARCH'));
-    let $level3 = array::flatten(array::flatten(array::flatten(
-        (select value <-pe_owner.in<-pe_owner.in<-pe_owner.in from $sites))));
-    return select id as refno, NAME as name,
-            fn::get_uda_value(type::thing('pe', record::id(id)), '/BPENCODEID') as uda
-        from (select value refno.id from $level3 where noun == 'FRMW') where NAME != NONE;
-"#;
-
-#[derive(Deserialize)]
-struct RoomFrmwRow {
-    refno: RefnoEnum,
-    name: String,
-    #[serde(default)]
-    uda: Option<serde_json::Value>,
-}
+/// 优先直接按 `tree_idx`（layout=2 且全设计库水位对齐、无 writing）查第 3 层 `FRMW`；
+/// 索引未就绪或站点不在索引中时按 `<-pe_owner` 三跳回退（不依赖库里是否已安装 `common.surql`）。
+const ARCH_SITES_SQL: &str =
+    "SELECT VALUE REFNO FROM SITE WHERE NAME != NONE && string::contains(NAME, 'ARCH');";
 
 /// 同 [`query_all_room_name`]，库由调用方传入（测试用 `mem://`）。依赖库里的 `fn::get_uda_value`。
 pub async fn query_all_room_name_on(
     db: &Surreal<Any>,
 ) -> anyhow::Result<HashMap<String, BTreeSet<RoomInfo>>> {
+    let mut sites_resp = db.query(ARCH_SITES_SQL).await?.check()?;
+    let sites: Vec<RefnoEnum> = sites_resp.take(0)?;
+    if sites.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let mut frmw_ids: Vec<surrealdb::sql::Thing> = Vec::new();
+    let mut fallback_sites: Vec<RefnoEnum> = Vec::new();
+
+    if let Some(before_footing) = tree_idx_footing_on(db).await? {
+        let keys = sites
+            .iter()
+            .map(RefnoEnum::to_pe_key)
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut key_resp = db
+            .query(format!(
+                "SELECT VALUE [target, record::id(id)] FROM tree_idx WHERE target IN [{keys}];"
+            ))
+            .await?
+            .check()?;
+        let path_rows: Vec<(RefnoEnum, Vec<i64>)> = key_resp.take(0)?;
+        let mut counts: HashMap<RefnoEnum, usize> = HashMap::with_capacity(sites.len());
+        let mut path_by_site: HashMap<RefnoEnum, Vec<i64>> = HashMap::with_capacity(sites.len());
+        for (target, path) in path_rows {
+            let count = counts.entry(target).or_insert(0);
+            *count += 1;
+            if *count == 1 {
+                path_by_site.insert(target, path);
+            } else {
+                path_by_site.remove(&target);
+            }
+        }
+        let mut used_index = false;
+        for &site in &sites {
+            if let Some(path) = path_by_site
+                .get(&site)
+                .filter(|p| p.first().is_some_and(|d| before_footing.iter().any(|r| r.dbnum == *d)))
+            {
+                used_index = true;
+                let segs = path
+                    .iter()
+                    .map(i64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let base_plus_1 = path.len() + 1;
+                let base_plus_2 = path.len() + 2;
+                let target_len = path.len() + 3;
+                let mut range_resp = db
+                    .query(format!(
+                        "SELECT VALUE target.refno.id FROM tree_idx:[{segs}, NONE]..=[{segs}] \
+                         WHERE noun == 'FRMW' AND array::len(record::id(id)) == {target_len} \
+                           AND target.refno.id != NONE \
+                           AND record::exists(type::thing('tree_idx', array::slice(record::id(id), 0, {base_plus_1}))) \
+                           AND record::exists(type::thing('tree_idx', array::slice(record::id(id), 0, {base_plus_2})));"
+                    ))
+                    .await?
+                    .check()?;
+                let mut found: Vec<surrealdb::sql::Thing> = range_resp.take(0)?;
+                frmw_ids.append(&mut found);
+            } else {
+                fallback_sites.push(site);
+            }
+        }
+        if used_index && tree_idx_footing_on(db).await?.as_ref() != Some(&before_footing) {
+            frmw_ids.clear();
+            fallback_sites = sites;
+        }
+    } else {
+        fallback_sites = sites;
+    }
+
+    if !fallback_sites.is_empty() {
+        let keys = fallback_sites
+            .iter()
+            .map(RefnoEnum::to_pe_key)
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut fb_resp = db
+            .query(format!(
+                "LET $level3 = array::flatten(array::flatten(array::flatten(\
+                 (SELECT VALUE <-pe_owner.in<-pe_owner.in<-pe_owner.in FROM [{keys}]))));\
+                 RETURN SELECT VALUE refno.id FROM $level3 WHERE noun == 'FRMW' AND refno.id != NONE;"
+            ))
+            .await?
+            .check()?;
+        let mut found: Vec<surrealdb::sql::Thing> = fb_resp.take(1)?;
+        frmw_ids.append(&mut found);
+    }
+
+    if frmw_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let mut rows: Vec<RoomFrmwRow> = Vec::new();
+    for chunk in frmw_ids.chunks(200) {
+        let keys = chunk
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut resp = db
+            .query(format!(
+                "SELECT id AS refno, NAME AS name, \
+                 fn::get_uda_value(type::thing('pe', record::id(id)), '/BPENCODEID') AS uda \
+                 FROM [{keys}] WHERE NAME != NONE;"
+            ))
+            .await?
+            .check()?;
+        let mut batch: Vec<RoomFrmwRow> = resp.take(0)?;
+        rows.append(&mut batch);
+    }
+
     let mut map = HashMap::new();
-    let mut response = db.query(ROOM_FRMW_SQL).await?;
-    let rows: Vec<RoomFrmwRow> = response.take(2)?;
     for row in rows {
         let split = row.name.split('-').collect::<Vec<_>>();
         let (Some(first), Some(last)) = (split.first(), split.last()) else {
@@ -86,6 +182,57 @@ pub async fn query_all_room_name_on(
             });
     }
     Ok(map)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct TreeIdxFootingRow {
+    dbnum: i64,
+    wm_sesno: i64,
+    #[serde(default)]
+    idx_sesno: Option<i64>,
+    #[serde(default)]
+    idx_layout: Option<i64>,
+    #[serde(default)]
+    built_at: Option<String>,
+    #[serde(default)]
+    write_status: Option<String>,
+}
+
+/// 读取全设计库 `tree_idx` 就绪快照（含 `dbnum`、`sesno`、`built_at`），用于读前后核验防止 TOCTOU。
+async fn tree_idx_footing_on(db: &Surreal<Any>) -> anyhow::Result<Option<Vec<TreeIdxFootingRow>>> {
+    let mut resp = db
+        .query(
+            "SELECT dbnum, (applied_sesno ?? sesno) AS wm_sesno, \
+                 type::thing('tree_idx_state', dbnum).sesno AS idx_sesno, \
+                 type::thing('tree_idx_state', dbnum).layout AS idx_layout, \
+                 IF type::thing('tree_idx_state', dbnum).built_at = NONE THEN NONE \
+                 ELSE type::string(type::thing('tree_idx_state', dbnum).built_at) END AS built_at, \
+                 type::thing('dbnum_write_state', dbnum).status AS write_status \
+             FROM dbnum_watermark \
+             WHERE dbnum != NONE AND db_type != NONE AND string::uppercase(db_type) == 'DESI' \
+               AND (applied_sesno ?? sesno) != NONE AND (applied_sesno ?? sesno) > 0 \
+             ORDER BY dbnum ASC;",
+        )
+        .await?
+        .check()?;
+    let rows: Vec<TreeIdxFootingRow> = resp.take(0)?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let all_ready = rows.iter().all(|row| {
+        row.idx_sesno == Some(row.wm_sesno)
+            && row.idx_layout == Some(2)
+            && row.write_status.as_deref() != Some("writing")
+    });
+    Ok(all_ready.then_some(rows))
+}
+
+#[derive(Deserialize)]
+struct RoomFrmwRow {
+    refno: RefnoEnum,
+    name: String,
+    #[serde(default)]
+    uda: Option<serde_json::Value>,
 }
 
 /// 房间码，与 gen-model 的 `fn::single_room_code` 同一口径：FRMW 上 `/BPENCODEID` 有值（不是 `unset`）就用它；
@@ -328,5 +475,55 @@ mod room_name_tests {
         assert_eq!(room_code_of("1RX", "R512", Some("unset")), "1RX-R512");
         assert_eq!(room_code_of("1RX", "R512", Some("  ")), "1RX-R512");
         assert_eq!(room_code_of("1RX", "R512", Some(" BP-1 ")), "BP-1");
+    }
+
+    #[tokio::test]
+    async fn rooms_under_an_arch_site_use_tree_idx_when_ready_without_pe_owner() -> anyhow::Result<()>
+    {
+        let db = surrealdb::engine::any::connect("mem://").await?;
+        db.use_ns("room_name_tests")
+            .use_db("room_name_tree_idx")
+            .await?;
+        let site = RefU64::from_two_nums(24381, 1000).0 as i64;
+        let zone = RefU64::from_two_nums(24381, 1001).0 as i64;
+        let stru = RefU64::from_two_nums(24381, 1002).0 as i64;
+        let frmw1 = RefU64::from_two_nums(24381, 2001).0 as i64;
+        let frmw2 = RefU64::from_two_nums(24381, 2002).0 as i64;
+        let pane = RefU64::from_two_nums(24381, 2004).0 as i64;
+        let dead_stru = RefU64::from_two_nums(24381, 1009).0 as i64;
+        let orphan_frmw = RefU64::from_two_nums(24381, 2009).0 as i64;
+        db.query(format!(
+            r#"
+            DEFINE FUNCTION fn::get_uda_value($pe: record, $name: string) {{ RETURN NONE; }};
+            CREATE dbnum_watermark:7997 SET dbnum = 7997, db_type = 'DESI', applied_sesno = 10, sesno = 10;
+            CREATE tree_idx_state:7997 SET sesno = 10, layout = 2, rows = 7;
+            CREATE pe:⟨24381_1000⟩ SET noun = 'SITE', name = '/1RX-ARCHHB';
+            CREATE pe:⟨24381_2001⟩ SET noun = 'FRMW', refno = FRMW:⟨24381_2001⟩;
+            CREATE pe:⟨24381_2002⟩ SET noun = 'FRMW', refno = FRMW:⟨24381_2002⟩;
+            CREATE pe:⟨24381_2004⟩ SET noun = 'PANE', refno = PANE:⟨24381_2004⟩;
+            CREATE pe:⟨24381_2009⟩ SET noun = 'FRMW', refno = FRMW:⟨24381_2009⟩;
+            CREATE FRMW:⟨24381_2001⟩ SET NAME = '/1RX-RM05-R512';
+            CREATE FRMW:⟨24381_2002⟩ SET NAME = NONE;
+            CREATE FRMW:⟨24381_2009⟩ SET NAME = '/1RX-RM09-R999';
+            CREATE PANE:⟨24381_2004⟩ SET NAME = '/1RX-RM05-R512-PANE';
+            CREATE SITE:⟨24381_1000⟩ SET REFNO = pe:⟨24381_1000⟩, NAME = '/1RX-ARCHHB';
+            CREATE tree_idx:[7997, {site}] SET target = pe:⟨24381_1000⟩, noun = 'SITE';
+            CREATE tree_idx:[7997, {site}, {zone}] SET target = pe:⟨24381_1001⟩, noun = 'ZONE';
+            CREATE tree_idx:[7997, {site}, {zone}, {stru}] SET target = pe:⟨24381_1002⟩, noun = 'STRU';
+            CREATE tree_idx:[7997, {site}, {zone}, {stru}, {frmw1}] SET target = pe:⟨24381_2001⟩, noun = 'FRMW';
+            CREATE tree_idx:[7997, {site}, {zone}, {stru}, {frmw2}] SET target = pe:⟨24381_2002⟩, noun = 'FRMW';
+            CREATE tree_idx:[7997, {site}, {zone}, {stru}, {pane}] SET target = pe:⟨24381_2004⟩, noun = 'PANE';
+            CREATE tree_idx:[7997, {site}, {zone}, {dead_stru}, {orphan_frmw}] SET target = pe:⟨24381_2009⟩, noun = 'FRMW';
+            "#
+        ))
+        .await?
+        .check()?;
+        let rooms = query_all_room_name_on(&db).await?;
+        let found = rooms["1RX"]
+            .iter()
+            .map(|room| (room.name.as_str(), room.code.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(found, vec![("R512", "1RX-R512")]);
+        Ok(())
     }
 }

@@ -105,7 +105,7 @@ pub async fn query_ancestor_refnos_on(
     db: &Surreal<Any>,
     refno: RefnoEnum,
 ) -> anyhow::Result<Vec<RefnoEnum>> {
-    let sql = format!("return fn::ancestor({}).refno;", refno.to_pe_key());
+    let sql = format!("return fn::ancestors_with_world({}).refno;", refno.to_pe_key());
     match db.query(&sql).await {
         Ok(mut response) => match response.take::<Vec<Option<RefnoEnum>>>(0) {
             Ok(s) => {
@@ -191,17 +191,28 @@ pub async fn get_ancestor_types(refno: RefnoEnum) -> anyhow::Result<Vec<String>>
     if let Some(ctx) = super::direct::active_direct_reads() {
         return ctx.provider().get_ancestor_types(refno).await;
     }
+    if let Some(ctx) = super::staging::active_staging_reads() {
+        return get_ancestor_types_on(ctx.db(), refno).await;
+    }
     get_ancestor_types_cached(refno).await
+}
+
+/// [`get_ancestor_types`] 的显式句柄版。
+pub async fn get_ancestor_types_on(
+    db: &Surreal<Any>,
+    refno: RefnoEnum,
+) -> anyhow::Result<Vec<String>> {
+    let sql = format!("return fn::ancestors_with_world({}).noun;", refno.to_pe_key());
+    let mut response = db.query(sql).await?.check()?;
+    let rows: Vec<Option<String>> = response.take(0)?;
+    Ok(rows.into_iter().flatten().collect())
 }
 
 /// direct 上下文缺席时的持久层缓存版。缓存键里没有「世界」这一维，所以 direct 与
 /// staging 都绕开它（ADR-053 / ADR-017 同源理由）。
 #[cached(name = "GET_ANCESTOR_TYPES", result = true)]
 async fn get_ancestor_types_cached(refno: RefnoEnum) -> anyhow::Result<Vec<String>> {
-    let sql = format!("return fn::ancestor({}).noun;", refno.to_pe_key());
-    let mut response = SUL_DB.query(sql).await?;
-    let s = response.take::<Vec<String>>(0);
-    Ok(s?)
+    get_ancestor_types_on(&SUL_DB, refno).await
 }
 
 ///查询到祖先节点属性数据
@@ -230,7 +241,10 @@ pub async fn get_ancestor_attmaps_on(
     db: &Surreal<Any>,
     refno: RefnoEnum,
 ) -> anyhow::Result<Vec<NamedAttrMap>> {
-    let sql = format!("return fn::ancestor({}).refno.*;", refno.to_pe_key());
+    let sql = format!(
+        "return fn::ancestors_with_world({}).refno.*;",
+        refno.to_pe_key()
+    );
     let mut response = db.query(sql).await?;
     let o: surrealdb::Value = response.take(0)?;
     let os: Vec<SurlValue> = o.into_inner().try_into().unwrap();

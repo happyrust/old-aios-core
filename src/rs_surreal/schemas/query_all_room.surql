@@ -1,2 +1,2 @@
-select value (array::concat(REFNO<-pe_owner.in<-pe_owner.in<-pe_owner[where in.refno.NAME != NONE && in.noun == 'FRMW'].in.refno.NAME)) from (
+select value (select value refno.NAME from fn::subtree_depth(REFNO, 3, 3) where noun == 'FRMW' && refno.NAME != NONE) from (
 select REFNO from SITE where NAME != NONE && string::contains(NAME,'ARCH'));
