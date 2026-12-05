@@ -243,6 +243,8 @@ pub struct StoredSchemaChangelog {
     pub applied_at: Option<String>,
 }
 
+crate::impl_surreal_value_via_serde!(SchemaMetaRecord, StoredSchemaChangelog);
+
 /// 数据库架构初始化检查状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -303,7 +305,7 @@ impl SchemaCheckReport {
 const REFNO_U64_DEFINE: &str = r#"
 DEFINE FUNCTION OVERWRITE fn::refno_u64($r: record) {
     LET $raw = record::id($r);
-    LET $id = if type::is::array($raw) { <string> array::at($raw, 0) } else { <string> $raw };
+    LET $id = if type::is_array($raw) { <string> array::at($raw, 0) } else { <string> $raw };
     LET $parts = string::split($id, '_');
     RETURN <int> $parts[0] * 4294967296 + <int> $parts[1];
 };
@@ -446,12 +448,16 @@ async fn read_legacy_changelog_on<C: Connection>(
          IF applied_at = NONE THEN NONE ELSE type::string(applied_at) END AS applied_at \
          FROM {LEGACY_SCHEMA_CHANGELOG_TABLE} ORDER BY version ASC;"
     );
-    let mut response = db
+    let mut response = match db
         .query(sql)
         .await
         .context("读取旧版 surreal_schema_changelog 失败（未送达）")?
         .check()
-        .context("读取旧版 surreal_schema_changelog 语句失败")?;
+    {
+        Ok(resp) => resp,
+        Err(err) if crate::rs_surreal::is_missing_table_error(&err) => return Ok(Vec::new()),
+        Err(err) => return Err(err).context("读取旧版 surreal_schema_changelog 语句失败"),
+    };
     response
         .take(0)
         .context("解码旧版 surreal_schema_changelog 失败")
@@ -468,18 +474,23 @@ pub async fn read_schema_meta_on<C: Connection>(
          FROM {STORAGE_VERSION_RECORD} \
          WHERE schema_version != NONE;"
     );
-    let mut unified_resp = db
+    match db
         .query(unified_sql)
         .await
         .context("读取 storage_version:current 架构元信息失败（未送达）")?
         .check()
-        .context("读取 storage_version:current 架构元信息语句失败")?;
-    let unified_rows: Vec<SchemaMetaRecord> = unified_resp
-        .take(0)
-        .context("解码 storage_version:current 架构元信息失败")?;
-    if let Some(mut meta) = unified_rows.into_iter().next() {
-        meta.changelog.sort_by_key(|entry| entry.version);
-        return Ok(Some(meta));
+    {
+        Ok(mut unified_resp) => {
+            let unified_rows: Vec<SchemaMetaRecord> = unified_resp
+                .take(0)
+                .context("解码 storage_version:current 架构元信息失败")?;
+            if let Some(mut meta) = unified_rows.into_iter().next() {
+                meta.changelog.sort_by_key(|entry| entry.version);
+                return Ok(Some(meta));
+            }
+        }
+        Err(err) if crate::rs_surreal::is_missing_table_error(&err) => {}
+        Err(err) => return Err(err).context("读取 storage_version:current 架构元信息语句失败"),
     }
 
     let legacy_sql = format!(
@@ -487,19 +498,24 @@ pub async fn read_schema_meta_on<C: Connection>(
          IF updated_at = NONE THEN NONE ELSE type::string(updated_at) END AS updated_at \
          FROM {LEGACY_SCHEMA_META_TABLE}:current;"
     );
-    let mut legacy_resp = db
+    match db
         .query(legacy_sql)
         .await
         .context("读取旧版 surreal_schema_meta:current 失败（未送达）")?
         .check()
-        .context("读取旧版 surreal_schema_meta:current 语句失败")?;
-    let legacy_rows: Vec<SchemaMetaRecord> = legacy_resp
-        .take(0)
-        .context("解码旧版 surreal_schema_meta:current 失败")?;
-    if let Some(mut meta) = legacy_rows.into_iter().next() {
-        meta.changelog = read_legacy_changelog_on(db).await?;
-        meta.changelog.sort_by_key(|entry| entry.version);
-        return Ok(Some(meta));
+    {
+        Ok(mut legacy_resp) => {
+            let legacy_rows: Vec<SchemaMetaRecord> = legacy_resp
+                .take(0)
+                .context("解码旧版 surreal_schema_meta:current 失败")?;
+            if let Some(mut meta) = legacy_rows.into_iter().next() {
+                meta.changelog = read_legacy_changelog_on(db).await?;
+                meta.changelog.sort_by_key(|entry| entry.version);
+                return Ok(Some(meta));
+            }
+        }
+        Err(err) if crate::rs_surreal::is_missing_table_error(&err) => {}
+        Err(err) => return Err(err).context("读取旧版 surreal_schema_meta:current 语句失败"),
     }
     Ok(None)
 }
@@ -508,27 +524,33 @@ pub async fn read_schema_meta_on<C: Connection>(
 pub async fn read_schema_changelog_on<C: Connection>(
     db: &Surreal<C>,
 ) -> anyhow::Result<Vec<StoredSchemaChangelog>> {
-    #[derive(Deserialize)]
+    #[derive(Serialize, Deserialize)]
     struct ChangelogHolder {
         #[serde(default)]
         changelog: Option<Vec<StoredSchemaChangelog>>,
     }
+    crate::impl_surreal_value_via_serde!(ChangelogHolder);
 
     let sql = format!("SELECT changelog ?? [] AS changelog FROM ONLY {STORAGE_VERSION_RECORD};");
-    let mut response = db
+    match db
         .query(sql)
         .await
         .context("读取 storage_version:current.changelog 失败（未送达）")?
         .check()
-        .context("读取 storage_version:current.changelog 语句失败")?;
-    let holder: Option<ChangelogHolder> = response
-        .take(0)
-        .context("解码 storage_version:current.changelog 失败")?;
-    if let Some(mut rows) = holder.and_then(|h| h.changelog)
-        && !rows.is_empty()
     {
-        rows.sort_by_key(|entry| entry.version);
-        return Ok(rows);
+        Ok(mut response) => {
+            let holder: Option<ChangelogHolder> = response
+                .take(0)
+                .context("解码 storage_version:current.changelog 失败")?;
+            if let Some(mut rows) = holder.and_then(|h| h.changelog)
+                && !rows.is_empty()
+            {
+                rows.sort_by_key(|entry| entry.version);
+                return Ok(rows);
+            }
+        }
+        Err(err) if crate::rs_surreal::is_missing_table_error(&err) => {}
+        Err(err) => return Err(err).context("读取 storage_version:current.changelog 语句失败"),
     }
 
     let mut legacy = read_legacy_changelog_on(db).await?;
@@ -810,14 +832,14 @@ pub async fn check_surreal_schema_on<C: Connection>(
         || tables.get(LEGACY_SCHEMA_CHANGELOG_TABLE).is_some();
 
     let probe_sql = "\
-        RETURN fn::refno_u64(type::thing('pe','1_1'));\n\
-        RETURN fn::anc_u64(type::thing('pe','__schema_check__'));\n\
+        RETURN fn::refno_u64(type::record('pe','1_1'));\n\
+        RETURN fn::anc_u64(type::record('pe','__schema_check__'));\n\
         RETURN fn::tree_idx_db_ready(0);\n\
-        RETURN fn::ancestors(type::thing('pe','__schema_check__'));\n\
-        RETURN fn::ancestors_with_world(type::thing('pe','__schema_check__'));\n\
-        RETURN fn::subtree(type::thing('pe','__schema_check__'));\n\
-        RETURN fn::subtree_depth(type::thing('pe','__schema_check__'), 1, 2);\n\
-        RETURN fn::find_deep_children_types(type::thing('pe','__schema_check__'), ['SITE']);";
+        RETURN fn::ancestors(type::record('pe','__schema_check__'));\n\
+        RETURN fn::ancestors_with_world(type::record('pe','__schema_check__'));\n\
+        RETURN fn::subtree(type::record('pe','__schema_check__'));\n\
+        RETURN fn::subtree_depth(type::record('pe','__schema_check__'), 1, 2);\n\
+        RETURN fn::find_deep_children_types(type::record('pe','__schema_check__'), ['SITE']);";
     let probe_error = match db.query(probe_sql).await {
         Err(error) => Some(format!("架构探针未送达: {error}")),
         Ok(response) => match response.check() {
@@ -921,17 +943,23 @@ pub async fn define_common_functions_on(db: &Surreal<Any>) -> anyhow::Result<()>
 async fn function_exists<C: Connection>(
     db: &Surreal<C>,
     name: &str,
-    probe: &str,
+    _probe: &str,
 ) -> anyhow::Result<bool> {
-    let response = db
-        .query(probe)
+    let mut response = db
+        .query("INFO FOR DB;")
         .await
-        .with_context(|| format!("探测当前 SurrealDB 的 {name} 失败"))?;
-    match response.check() {
-        Ok(_) => Ok(true),
-        Err(error) if error.to_string().contains("does not exist") => Ok(false),
-        Err(error) => Err(error).with_context(|| format!("执行 {name} 探针失败")),
-    }
+        .with_context(|| format!("探测当前 SurrealDB 的 {name} 失败"))?
+        .check()
+        .with_context(|| format!("执行 INFO FOR DB 探测 {name} 失败"))?;
+    let info: Option<serde_json::Value> = response
+        .take(0)
+        .with_context(|| format!("解码 INFO FOR DB 探测 {name} 失败"))?;
+    let key = name.strip_prefix("fn::").unwrap_or(name);
+    Ok(info
+        .as_ref()
+        .and_then(|v| v.get("functions"))
+        .and_then(|f| f.get(key))
+        .is_some())
 }
 
 async fn define_checked<C: Connection>(
@@ -953,8 +981,9 @@ async fn define_checked<C: Connection>(
 /// from SQL compiled into `aios_core`, so an old deployment copy of
 /// `common.surql` cannot make DESI finalization fail later.
 pub async fn ensure_inst_meta_functions_on<C: Connection>(db: &Surreal<C>) -> anyhow::Result<bool> {
-    let refno_probe = "RETURN fn::refno_u64(type::thing('pe','1_1'));";
-    let anc_probe = "RETURN fn::anc_u64(type::thing('pe','1_1'));";
+    define_checked(db, "table pe", "DEFINE TABLE IF NOT EXISTS pe SCHEMALESS;").await?;
+    let refno_probe = "RETURN fn::refno_u64(type::record('pe','1_1'));";
+    let anc_probe = "RETURN fn::anc_u64(type::record('pe','1_1'));";
     let mut installed = false;
     if !function_exists(db, "fn::refno_u64", refno_probe).await? {
         define_checked(db, "fn::refno_u64", REFNO_U64_DEFINE).await?;
@@ -1204,6 +1233,7 @@ mod inst_meta_compat_tests {
         assert_eq!(report.status, SchemaCheckStatus::Ready);
         assert_eq!(report.expected_version, CURRENT_SCHEMA_VERSION);
 
+        use crate::rs_surreal::IndexedResultsSerdeExt;
         #[derive(Deserialize)]
         struct UnifiedStorageRow {
             version: Option<u32>,
@@ -1220,7 +1250,7 @@ mod inst_meta_compat_tests {
             .expect("select unified")
             .check()
             .expect("select unified check")
-            .take(0)
+            .take_serde(0)
             .expect("decode unified");
         let row = row.expect("storage_version:current exists");
         assert_eq!(row.version, Some(1));
@@ -1405,8 +1435,8 @@ mod inst_meta_compat_tests {
 
         let mut response = db
             .query(
-                "RETURN fn::refno_u64(type::thing('pe','1_2'));\
-                 RETURN fn::anc_u64(type::thing('pe','__missing__'));",
+                "RETURN fn::refno_u64(type::record('pe','1_2'));\
+                 RETURN fn::anc_u64(type::record('pe','__missing__'));",
             )
             .await
             .expect("probe installed functions")
@@ -1442,8 +1472,8 @@ mod inst_meta_compat_tests {
 
         let mut response = db
             .query(
-                "RETURN fn::refno_u64(type::thing('pe','1_2'));\
-                 RETURN fn::anc_u64(type::thing('pe','1_2'));",
+                "RETURN fn::refno_u64(type::record('pe','1_2'));\
+                 RETURN fn::anc_u64(type::record('pe','1_2'));",
             )
             .await
             .expect("call custom functions")
@@ -1495,15 +1525,15 @@ pub async fn define_dbnum_event_on(db: &Surreal<Any>) -> anyhow::Result<()> {
             let $ref_1 = array::at($id, 1);
             let $is_delete = $value.deleted and $event = "UPDATE";
             let $max_sesno = if $after.sesno > $before.sesno?:0 { $after.sesno } else { $before.sesno };
-            -- 根据事件类型处理  type::thing("dbnum_info_table", $ref_0)
+            -- 根据事件类型处理  type::record("dbnum_info_table", $ref_0)
             IF $event = "CREATE"   {
-                UPSERT type::thing('dbnum_info_table', $ref_0) SET
+                UPSERT type::record('dbnum_info_table', $ref_0) SET
                     dbnum = $dbnum,
                     count = count?:0 + 1,
                     sesno = $max_sesno,
                     max_ref1 = $ref_1;
             } ELSE IF $event = "DELETE" OR $is_delete  {
-                UPSERT type::thing('dbnum_info_table', $ref_0) SET
+                UPSERT type::record('dbnum_info_table', $ref_0) SET
                     count = count - 1,
                     sesno = $max_sesno,
                     max_ref1 = $ref_1

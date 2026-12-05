@@ -19,7 +19,7 @@ pub struct TubiInstQuery {
     pub world_aabb: Aabb,
     pub world_trans: Transform,
     pub geo_hash: String,
-    pub date: Option<surrealdb::sql::Datetime>,
+    pub date: Option<surrealdb::types::Datetime>,
 }
 
 pub async fn query_tubi_insts_by_brans(
@@ -123,7 +123,7 @@ pub struct GeomInstQuery {
     /// 点集数据
     pub pts: Option<Vec<Vec3>>,
     /// 时间戳
-    pub date: Option<surrealdb::sql::Datetime>,
+    pub date: Option<surrealdb::types::Datetime>,
 }
 
 /// 几何点集查询结构体
@@ -139,6 +139,8 @@ pub struct GeomPtsQuery {
     /// 点集组，每组包含一个变换矩阵和可选的点集数据
     pub pts_group: Vec<(Transform, Option<Vec<DVec3>>)>,
 }
+
+crate::impl_surreal_value_via_serde!(TubiInstQuery, GeomInstQuery, GeomPtsQuery);
 
 /// 根据最新refno查询最新insts
 /// 根据构件编号查询几何实例信息
@@ -196,8 +198,12 @@ pub async fn query_insts(
         )
     };
     // println!("Query insts sql: {}", &sql);
-    let mut response = super::staging::data_db().query(sql).await?;
-    let mut geom_insts: Vec<GeomInstQuery> = response.take(0)?;
+    let mut response = match super::staging::data_db().query(sql).await?.check() {
+        Ok(resp) => resp,
+        Err(err) if crate::rs_surreal::is_missing_table_error(&err) => return Ok(Vec::new()),
+        Err(err) => return Err(err.into()),
+    };
+    let geom_insts: Vec<GeomInstQuery> = response.take(0)?;
     // dbg!(&geom_insts);
 
     Ok(geom_insts)

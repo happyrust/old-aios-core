@@ -443,6 +443,8 @@ struct BelongGyValvResponse {
     pub valv: Vec<String>,
 }
 
+crate::impl_surreal_value_via_serde!(BelongGyValvResponse);
+
 /// 查找仪控管段所属工艺管道的根阀
 pub async fn query_yk_bran_belong_gy_valv_name(
     mut bran: RefU64,

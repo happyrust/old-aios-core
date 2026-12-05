@@ -486,7 +486,7 @@ use anyhow::anyhow;
 #[cfg(feature = "sea-orm")]
 use sea_orm::sea_query::ValueType;
 use std::string::String;
-use surrealdb::sql::Thing;
+use surrealdb::types::RecordId;
 
 impl Into<String> for RefI32Tuple {
     fn into(self) -> String {
@@ -839,7 +839,7 @@ impl From<(&str, u32)> for RefnoEnum {
 impl From<Thing> for RefnoEnum {
     fn from(value: Thing) -> Self {
         //检查是否是 array
-        if let surrealdb::sql::Id::Array(array) = &value.id {
+        if let surrealdb::types::RecordIdKey::Array(array) = &value.id {
             let refno = array.get(0).cloned().unwrap_or_default().to_string();
             let sesno: u32 = array
                 .get(1)

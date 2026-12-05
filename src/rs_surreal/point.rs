@@ -50,12 +50,13 @@ pub async fn query_arrive_leave_points(
     let mut response = SUL_DB.query(&sql).await.unwrap();
 
     // dbg!(&response);
+    use crate::rs_surreal::IndexedResultsSerdeExt;
     let result: Vec<(
         RefU64,
         Transform,
         Option<CateAxisParam>,
         Option<CateAxisParam>,
-    )> = response.take(0).unwrap();
+    )> = response.take_serde(0).unwrap();
     // dbg!(&r);
     let mut map = DashMap::new();
     for (refno, trans, a_pt, l_pt) in result {
@@ -87,8 +88,8 @@ pub async fn query_arrive_leave_points_by_cata_hash(
     let sql = format!(
         r#"
              select value [id,
-                (select * from object::values(type::thing("inst_info", cata_hash).ptset) where number=$parent.refno.ARRI)[0],
-                (select * from object::values(type::thing("inst_info", cata_hash).ptset) where number=$parent.refno.LEAV)[0]
+                (select * from object::values(type::record("inst_info", cata_hash).ptset) where number=$parent.refno.ARRI)[0],
+                (select * from object::values(type::record("inst_info", cata_hash).ptset) where number=$parent.refno.LEAV)[0]
             ] from array::flatten([{}][? owner.noun in ['BRAN', 'HANG']])
              "#,
         pes
@@ -97,8 +98,9 @@ pub async fn query_arrive_leave_points_by_cata_hash(
     let mut response = SUL_DB.query(&sql).await?;
 
     // dbg!(&response);
+    use crate::rs_surreal::IndexedResultsSerdeExt;
     let result: Vec<(RefnoEnum, Option<CateAxisParam>, Option<CateAxisParam>)> =
-        response.take(0)?;
+        response.take_serde(0)?;
     // dbg!(&r);
     let mut map = DashMap::new();
     for (refno, a_pt, l_pt) in result {

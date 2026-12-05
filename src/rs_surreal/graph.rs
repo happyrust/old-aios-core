@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::str::FromStr;
 use surrealdb::method::Stats;
-use surrealdb::sql::Thing;
+use surrealdb::types::{RecordId, ToSql};
 
 #[inline]
 pub async fn query_filter_all_bran_hangs(refno: RefnoEnum) -> anyhow::Result<Vec<RefnoEnum>> {
@@ -89,8 +89,8 @@ async fn query_deep_children_refnos_uncached(refno: RefnoEnum) -> anyhow::Result
 }
 
 #[cached(result = true)]
-pub async fn query_deep_children_refnos_pbs(refno: Thing) -> anyhow::Result<Vec<Thing>> {
-    let pe_key = refno.to_string();
+pub async fn query_deep_children_refnos_pbs(refno: RecordId) -> anyhow::Result<Vec<RecordId>> {
+    let pe_key = refno.to_sql();
     let sql = format!(
         r#"
              return array::flatten( object::values( select
@@ -99,7 +99,7 @@ pub async fn query_deep_children_refnos_pbs(refno: Thing) -> anyhow::Result<Vec<
             "#
     );
     return match super::staging::data_db().query(&sql).await {
-        Ok(mut response) => match response.take::<Vec<Thing>>(0) {
+        Ok(mut response) => match response.take::<Vec<RecordId>>(0) {
             Ok(data) => Ok(data),
             Err(e) => {
                 init_deserialize_error(
@@ -208,9 +208,7 @@ pub async fn query_filter_deep_children_atts(
         // println!("query_filter_deep_children_atts sql is {}", &sql);
         match super::staging::data_db().query(&sql).with_stats().await {
             Ok(mut response) => {
-                if let Some((stats, Ok(value))) = response.take::<surrealdb::Value>(0) {
-                    let result: Vec<surrealdb::sql::Value> = value.into_inner().try_into().unwrap();
-                    // dbg!(result.len());
+                if let Some((_stats, Ok(result))) = response.take::<Vec<SurlValue>>(0) {
                     atts.extend(result.into_iter().map(|x| x.into()));
                 }
             }
@@ -224,11 +222,11 @@ pub async fn query_filter_deep_children_atts(
 }
 
 pub async fn query_ele_filter_deep_children_pbs(
-    refno: Thing,
+    refno: RecordId,
     nouns: &[&str],
 ) -> anyhow::Result<Vec<PbsElement>> {
     let refnos = query_deep_children_refnos_pbs(refno).await?;
-    let pe_keys = refnos.into_iter().join(",");
+    let pe_keys = refnos.into_iter().map(|id| id.to_sql()).join(",");
     let nouns_str = rs_surreal::convert_to_sql_str_array(nouns);
     let sql = format!(r#"select * from [{pe_keys}] where noun in [{nouns_str}]"#);
     // println!("sql is {}", &sql);
@@ -680,6 +678,8 @@ struct WallDoorResult {
     pub name: String,
     pub wall: RefU64,
 }
+
+crate::impl_surreal_value_via_serde!(WallDoorResult);
 
 /// 根据选择节点找到下面的wall和wall上的门
 pub async fn query_wall_doors(

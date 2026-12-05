@@ -104,6 +104,8 @@ pub struct ModelDataIndex {
     pub name: String,
 }
 
+crate::impl_surreal_value_via_serde!(ModelDataIndex);
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize, Resource)]
 pub struct ModelData {
     /// 选择校审内容的节点

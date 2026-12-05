@@ -52,18 +52,18 @@ DEFINE FUNCTION fn::newest_pe(
         return none;
     };
     let $id = record::id($pe);
-    if !type::is::array($id) {
+    if !type::is_array($id) {
         return $pe;
     };
     let $refno = $id[0];
-    return type::thing('pe', $refno);
+    return type::record('pe', $refno);
 };
 
 REMOVE FUNCTION fn::newest_pe_id;
 DEFINE FUNCTION fn::newest_pe_id(
     $pe: record,
 ) {
-    if !type::is::array($pe) {
+    if !type::is_array($pe) {
         return record::id($pe);
     };
     return record::id($pe)[0];
@@ -149,29 +149,29 @@ DEFINE FUNCTION fn::backup_data(
 ) {
     for $pe in $pes {
         //只操作最新的 refno
-        if type::is::array(record::id($pe)) || !record::exists($pe) {
+        if type::is_array(record::id($pe)) || !record::exists($pe) {
             continue;
         };
         if $pe.sesno > $sesno {
             continue;
         };
         let $old_id = [<string> record::id($pe.id), $pe.sesno];
-        let $old_pe_id = type::thing('pe', $old_id);
+        let $old_pe_id = type::record('pe', $old_id);
 
         let $a = (select * omit id from $pe)[0];
         let $b = (select * omit id from $pe.refno)[0];
 
         if $a != none && $b != none {
-            let $old_inst_relate_id = type::thing('inst_relate', $old_id);
-            let $old_att_id = type::thing(string::concat($a.noun, '_H'), $old_id);
-            let $old_uda_att_id = type::thing('ATT_UDA_H', $old_id);
+            let $old_inst_relate_id = type::record('inst_relate', $old_id);
+            let $old_att_id = type::record(string::concat($a.noun, '_H'), $old_id);
+            let $old_uda_att_id = type::record('ATT_UDA_H', $old_id);
             if $is_del{
                 //软删除
                 update $pe.id set op=2, old_pe=$old_pe_id, sesno=$sesno, deleted=true;
             } else {
                 update $pe.id set op=1, old_pe=$old_pe_id, sesno = $sesno;
             };
-            upsert type::thing('his_pe', record::id($pe.id)) set refnos+=$old_pe_id;
+            upsert type::record('his_pe', record::id($pe.id)) set refnos+=$old_pe_id;
             upsert $old_pe_id content $a.patch([{
                                 		'op': 'replace',
                                 		'path': 'refno',
@@ -184,7 +184,7 @@ DEFINE FUNCTION fn::backup_data(
                                 		'value': $old_pe_id
                                 }]);
             //uda 属性需要单独的备份方法，因为有很多引用
-            let $uda_data = select * from only type::thing('ATT_UDA', record::id($pe.id)) limit 1;
+            let $uda_data = select * from only type::record('ATT_UDA', record::id($pe.id)) limit 1;
             if $uda_data != none {  
                 upsert $old_uda_att_id content $uda_data.patch([{
                                 		'op': 'replace',
@@ -206,7 +206,7 @@ DEFINE FUNCTION fn::backup_data(
 
             if $a.noun == "BRAN" || $a.noun == "HANG" {
 
-                let $tubis = (select *, type::thing('tubi_relate', [ $old_pe_id, record::id(id)[1] ]) as id,
+                let $tubis = (select *, type::record('tubi_relate', [ $old_pe_id, record::id(id)[1] ]) as id,
                                  $old_pe_id as in from $pe->tubi_relate);
                 //将 tubi relate 整体备份
                 if !array::is_empty($tubis) {
@@ -229,13 +229,13 @@ DEFINE FUNCTION fn::backup_owner_relate(
 ) {
     for $pe in $pes {
         //只操作最新的 refno
-        // if type::is::array(record::id($pe)) || !record::exists($pe) {
+        // if type::is_array(record::id($pe)) || !record::exists($pe) {
         //      continue;
         // };
         let $old_id = [<string> record::id($pe.id), $pe.sesno];
-        let $old_pe_id = type::thing('pe', $old_id);
+        let $old_pe_id = type::record('pe', $old_id);
         //fix 层级不连续的问题，需要更新到之前的 in->owner 关系
-        //let $old_owners_id = select value od from $pe->pe_owner where type::is::array(record::id(out));
+        //let $old_owners_id = select value od from $pe->pe_owner where type::is_array(record::id(out));
         -- return $old_owners_id;
         //如果是旧节点，需要更新到旧的引用节点
         //for $o in $old_owners_id {
@@ -244,7 +244,7 @@ DEFINE FUNCTION fn::backup_owner_relate(
         //};
         //如果子节点的sesno >= 父节点的sesno 了，则需要使用 old_pe
         //反之则不需要动
-        let $c = select *, type::thing('pe_owner', [ $old_pe_id, record::id(id)[1] ]) as id,
+        let $c = select *, type::record('pe_owner', [ $old_pe_id, record::id(id)[1] ]) as id,
                     if $pe.sesno>in.sesno { in } else { in.old_pe?:in } as in, $old_pe_id as out
                     from $pe<-pe_owner;
         -- return $c;
@@ -287,14 +287,14 @@ define function fn::latest_pe($pe: record, $s: option<number>, $db: option<numbe
         return $pe;
     } else{
         let $id = record::id($pe);
-    return type::thing('pe', [$id, $s[0]]);
+    return type::record('pe', [$id, $s[0]]);
     }
 };
 
 
 remove function fn::find_pe_by_datetime;
 define function fn::find_pe_by_datetime($pe: record, $dt: datetime){
-    let $his_pe = type::thing('his_pe', fn::newest_pe_id($pe));
+    let $his_pe = type::record('his_pe', fn::newest_pe_id($pe));
     if !record::exists($his_pe) {
         return $pe;
     };
@@ -309,14 +309,14 @@ define function fn::find_pe_by_datetime($pe: record, $dt: datetime){
 
 remove function fn::ses_data;
 define function fn::ses_data($pe: record){
-    let $id = type::thing('ses', [$pe.dbnum, $pe.sesno]);
+    let $id = type::record('ses', [$pe.dbnum, $pe.sesno]);
     return select * from only $id limit 1;
 };
 
 remove function fn::ses_date;
 define function fn::ses_date($pe: record){
     return if record::exists($pe) {
-        let $id = type::thing('ses', [$pe.dbnum, $pe.sesno]);
+        let $id = type::record('ses', [$pe.dbnum, $pe.sesno]);
         return select value date from only $id limit 1;
     } else {
         return none;
@@ -612,7 +612,7 @@ DEFINE FUNCTION fn::find_ancestor_type($pe: record, $t: string){
 -- ref0 实测两万级，乘积距 i64 上限很远；真越界由 int 溢出报错，不静默截断。
 DEFINE FUNCTION OVERWRITE fn::refno_u64($r: record) {
     LET $raw = record::id($r);
-    LET $id = if type::is::array($raw) { <string> array::at($raw, 0) } else { <string> $raw };
+    LET $id = if type::is_array($raw) { <string> array::at($raw, 0) } else { <string> $raw };
     LET $parts = string::split($id, '_');
     RETURN <int> $parts[0] * 4294967296 + <int> $parts[1];
 };
@@ -651,11 +651,26 @@ DEFINE FUNCTION OVERWRITE fn::anc_u64($r: record) {
 -- 整个库是 [dbnum, NONE]..=[dbnum]，比「WORL 的子树」多出不在 WORL 底下的那几个。库里的键序是「子孙在前，自己在后」：
 --   [P, NONE]..=[P]      子孙加自己
 --   [P, NONE]..=[P, ..]  只有子孙
--- 下界写成 [P] 的区间只命中 [P] 自己。函数里拼区间只有 type::thing('tree_idx', <下界>..=<上界>) 这一种
+-- 下界写成 [P] 的区间只命中 [P] 自己。函数里拼区间只有 type::record('tree_idx', <下界>..=<上界>) 这一种
 -- 写法走得通，type::range 与 tree_idx:$a..=$b 都不行（2026-12-01 在 rocksdb 上实测）。
 -- 索引行由后端按 pe 行对账写（src/data_interface/tree_idx.rs），不随元素事务写；能不能用看 fn::tree_idx_ready。
 DEFINE TABLE IF NOT EXISTS tree_idx SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS tree_idx_state SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS storage_version SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS dbnum_watermark SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS dbnum_write_state SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS pe SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS pe_owner SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS his_pe SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS ses SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS inst_relate SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS tubi_relate SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS geo_relate SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS room_relate SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS room_data SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS room_panel_anchor SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS pe_ptset SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS udas SCHEMALESS;
 
 -- 一个元素在 tree_idx 里的键。库里没有这个元素回 NONE。规则与后端建索引时相同：沿 owner 往上，
 -- 走到库里没有的属主就到顶，它不占一段；顶是 WORL 时它也不占一段（WORL 自己的键是 [dbnum]）。
@@ -697,12 +712,12 @@ DEFINE INDEX IF NOT EXISTS tree_idx_target ON tree_idx FIELDS target;
 -- 时才写 tree_idx_state:{dbnum}，因此该库自身对齐且非 writing 时，向上的祖先链必然完整。
 -- 向下查子树（fn::subtree）仍必须用全设计库口径的 fn::tree_idx_ready。
 DEFINE FUNCTION OVERWRITE fn::tree_idx_db_ready($dbnum: int) {
-    LET $state = type::thing('tree_idx_state', $dbnum);
+    LET $state = type::record('tree_idx_state', $dbnum);
     IF $state.sesno == NONE OR $state.layout != 2 { RETURN false; };
-    LET $wm = type::thing('dbnum_watermark', $dbnum);
+    LET $wm = type::record('dbnum_watermark', $dbnum);
     LET $wm_sesno = $wm.applied_sesno ?? $wm.sesno;
     IF $wm_sesno == NONE OR $wm_sesno <= 0 OR $state.sesno != $wm_sesno { RETURN false; };
-    IF type::thing('dbnum_write_state', $dbnum).status == 'writing' { RETURN false; };
+    IF type::record('dbnum_write_state', $dbnum).status == 'writing' { RETURN false; };
     RETURN true;
 };
 
@@ -711,7 +726,7 @@ DEFINE FUNCTION OVERWRITE fn::tree_idx_db_ready($dbnum: int) {
 DEFINE FUNCTION OVERWRITE fn::ancestor_path($r: record) {
     IF !record::exists($r) { RETURN NONE; };
     LET $dbnum = $r.dbnum;
-    IF type::is::int($dbnum) AND fn::tree_idx_db_ready($dbnum) {
+    IF type::is_int($dbnum) AND fn::tree_idx_db_ready($dbnum) {
         LET $keys = (SELECT VALUE record::id(id) FROM tree_idx WHERE target = $r.id LIMIT 2);
         IF array::len($keys) == 1 { RETURN $keys[0]; };
     };
@@ -732,12 +747,12 @@ DEFINE FUNCTION OVERWRITE fn::ancestors_u64($r: record) {
 DEFINE FUNCTION OVERWRITE fn::ancestors($r: record) {
     IF !record::exists($r) { RETURN []; };
     LET $raw_id = record::id($r);
-    IF type::is::array($raw_id) { RETURN fn::ancestor($r); };
+    IF type::is_array($raw_id) { RETURN fn::ancestor($r); };
     LET $dbnum = $r.dbnum;
-    IF type::is::int($dbnum) AND fn::tree_idx_db_ready($dbnum) {
+    IF type::is_int($dbnum) AND fn::tree_idx_db_ready($dbnum) {
         LET $keys = (SELECT VALUE record::id(id) FROM tree_idx WHERE target = $r.id LIMIT 2);
         IF array::len($keys) == 1 AND array::len($keys[0]) >= 2 {
-            RETURN array::map(array::reverse(array::slice($keys[0], 1)), |$a| type::thing('pe',
+            RETURN array::map(array::reverse(array::slice($keys[0], 1)), |$a| type::record('pe',
                 string::concat(<string> math::floor($a / 4294967296), '_', <string> ($a % 4294967296))));
         };
     };
@@ -751,12 +766,12 @@ DEFINE FUNCTION OVERWRITE fn::ancestors($r: record) {
 DEFINE FUNCTION OVERWRITE fn::ancestors_with_world($r: record) {
     IF !record::exists($r) { RETURN []; };
     LET $raw_id = record::id($r);
-    IF type::is::array($raw_id) { RETURN fn::ancestor($r); };
+    IF type::is_array($raw_id) { RETURN fn::ancestor($r); };
     LET $dbnum = $r.dbnum;
-    IF type::is::int($dbnum) AND fn::tree_idx_db_ready($dbnum) {
+    IF type::is_int($dbnum) AND fn::tree_idx_db_ready($dbnum) {
         LET $keys = (SELECT VALUE record::id(id) FROM tree_idx WHERE target = $r.id LIMIT 2);
         IF array::len($keys) == 1 AND array::len($keys[0]) >= 2 {
-            LET $chain = array::map(array::reverse(array::slice($keys[0], 1)), |$a| type::thing('pe',
+            LET $chain = array::map(array::reverse(array::slice($keys[0], 1)), |$a| type::record('pe',
                 string::concat(<string> math::floor($a / 4294967296), '_', <string> ($a % 4294967296))));
             LET $top_owner = array::last($chain).owner;
             IF $top_owner != NONE AND $top_owner != pe:0_0 {
@@ -773,14 +788,14 @@ DEFINE FUNCTION OVERWRITE fn::ancestors_with_world($r: record) {
 -- 只看这一个库不够：属主可以跨库，别的库有元素挂在这个库的节点底下时，那个库建不了索引
 -- （状态行一直没有），这个库按键的前缀取子树却会漏掉它们。判断与后端的 tree_idx::ready_on 相同。
 DEFINE FUNCTION OVERWRITE fn::tree_idx_ready($dbnum: int) {
-    LET $state = type::thing('tree_idx_state', $dbnum);
+    LET $state = type::record('tree_idx_state', $dbnum);
     IF $state.sesno == NONE OR $state.layout != 2 { RETURN false; };
     LET $behind = (SELECT VALUE dbnum FROM dbnum_watermark
         WHERE dbnum != NONE AND db_type != NONE AND string::uppercase(db_type) == 'DESI'
           AND (applied_sesno ?? sesno) != NONE AND (applied_sesno ?? sesno) > 0
-          AND (type::thing('tree_idx_state', dbnum).sesno != (applied_sesno ?? sesno)
-               OR type::thing('tree_idx_state', dbnum).layout != 2
-               OR type::thing('dbnum_write_state', dbnum).status == 'writing')
+          AND (type::record('tree_idx_state', dbnum).sesno != (applied_sesno ?? sesno)
+               OR type::record('tree_idx_state', dbnum).layout != 2
+               OR type::record('dbnum_write_state', dbnum).status == 'writing')
         LIMIT 1);
     RETURN array::len($behind) == 0;
 };
@@ -792,15 +807,15 @@ DEFINE FUNCTION OVERWRITE fn::subtree($r: record) {
     IF !record::exists($r) { RETURN []; };
     LET $raw_id = record::id($r);
     LET $dbnum = $r.dbnum;
-    IF !type::is::array($raw_id) AND type::is::int($dbnum) AND fn::tree_idx_ready($dbnum) {
+    IF !type::is_array($raw_id) AND type::is_int($dbnum) AND fn::tree_idx_ready($dbnum) {
         LET $keys = (SELECT VALUE record::id(id) FROM tree_idx WHERE target = $r.id LIMIT 2);
         IF array::len($keys) == 1 {
             LET $path = $keys[0];
-            LET $range = type::thing('tree_idx', array::append($path, NONE)..=$path);
+            LET $range = type::record('tree_idx', $path..=array::append($path, {}));
             IF array::len($path) == 1 {
                 LET $tops = array::distinct(SELECT VALUE record::id(id)[1] FROM $range WHERE array::len(record::id(id)) >= 2);
                 LET $beside = (SELECT VALUE $this FROM $tops
-                    WHERE type::thing('pe', string::concat(<string> math::floor($this / 4294967296), '_', <string> ($this % 4294967296))).owner != $r.id);
+                    WHERE type::record('pe', string::concat(<string> math::floor($this / 4294967296), '_', <string> ($this % 4294967296))).owner != $r.id);
                 RETURN (SELECT VALUE target FROM $range WHERE record::id(id)[1] NOTINSIDE $beside);
             } ELSE {
                 RETURN (SELECT VALUE target FROM $range);
@@ -816,34 +831,34 @@ DEFINE FUNCTION OVERWRITE fn::subtree($r: record) {
 -- 索引可用时直接按 tree_idx 主键长度过滤，并核验第 1/2 跳中间父键存在，排除已删容器下的孤儿子孙。
 DEFINE FUNCTION OVERWRITE fn::subtree_depth($r: record, $min_depth: int, $max_depth: int) {
     IF $max_depth < $min_depth OR $max_depth < 0 { RETURN []; };
-    LET $pe_id = type::thing('pe', record::id($r));
+    LET $pe_id = type::record('pe', record::id($r));
     LET $raw_id = record::id($pe_id);
-    IF record::exists($pe_id) AND !type::is::array($raw_id) {
+    IF record::exists($pe_id) AND !type::is_array($raw_id) {
         LET $dbnum = $pe_id.dbnum;
-        IF type::is::int($dbnum) AND fn::tree_idx_ready($dbnum) {
+        IF type::is_int($dbnum) AND fn::tree_idx_ready($dbnum) {
             LET $keys = (SELECT VALUE record::id(id) FROM tree_idx WHERE target = $pe_id LIMIT 2);
             IF array::len($keys) == 1 {
                 LET $path = $keys[0];
                 LET $base = array::len($path);
                 LET $lo = $base + $min_depth;
                 LET $hi = $base + $max_depth;
-                LET $range = type::thing('tree_idx', array::append($path, NONE)..=$path);
+                LET $range = type::record('tree_idx', $path..=array::append($path, {}));
                 IF $base == 1 {
                     LET $tops = array::distinct(SELECT VALUE record::id(id)[1] FROM $range WHERE array::len(record::id(id)) >= 2);
                     LET $beside = (SELECT VALUE $this FROM $tops
-                        WHERE type::thing('pe', string::concat(<string> math::floor($this / 4294967296), '_', <string> ($this % 4294967296))).owner != $pe_id);
+                        WHERE type::record('pe', string::concat(<string> math::floor($this / 4294967296), '_', <string> ($this % 4294967296))).owner != $pe_id);
                     RETURN (SELECT VALUE target FROM $range
                         WHERE array::len(record::id(id)) >= $lo
                           AND array::len(record::id(id)) <= $hi
                           AND record::id(id)[1] NOTINSIDE $beside
-                          AND (array::len(record::id(id)) <= $base + 1 OR record::exists(type::thing('tree_idx', array::slice(record::id(id), 0, $base + 1))))
-                          AND (array::len(record::id(id)) <= $base + 2 OR record::exists(type::thing('tree_idx', array::slice(record::id(id), 0, $base + 2)))));
+                          AND (array::len(record::id(id)) <= $base + 1 OR record::exists(type::record('tree_idx', array::slice(record::id(id), 0, $base + 1))))
+                          AND (array::len(record::id(id)) <= $base + 2 OR record::exists(type::record('tree_idx', array::slice(record::id(id), 0, $base + 2)))));
                 } ELSE {
                     RETURN (SELECT VALUE target FROM $range
                         WHERE array::len(record::id(id)) >= $lo
                           AND array::len(record::id(id)) <= $hi
-                          AND (array::len(record::id(id)) <= $base + 1 OR record::exists(type::thing('tree_idx', array::slice(record::id(id), 0, $base + 1))))
-                          AND (array::len(record::id(id)) <= $base + 2 OR record::exists(type::thing('tree_idx', array::slice(record::id(id), 0, $base + 2)))));
+                          AND (array::len(record::id(id)) <= $base + 1 OR record::exists(type::record('tree_idx', array::slice(record::id(id), 0, $base + 1))))
+                          AND (array::len(record::id(id)) <= $base + 2 OR record::exists(type::record('tree_idx', array::slice(record::id(id), 0, $base + 2)))));
                 };
             };
         };
@@ -907,15 +922,15 @@ define function fn::find_deep_children_types($pe:record,$t:array) {
     IF array::len($t) == 0 OR !record::exists($pe) { RETURN []; };
     LET $raw_id = record::id($pe);
     LET $dbnum = $pe.dbnum;
-    IF !type::is::array($raw_id) AND type::is::int($dbnum) AND fn::tree_idx_ready($dbnum) {
+    IF !type::is_array($raw_id) AND type::is_int($dbnum) AND fn::tree_idx_ready($dbnum) {
         LET $keys = (SELECT VALUE record::id(id) FROM tree_idx WHERE target = $pe.id LIMIT 2);
         IF array::len($keys) == 1 {
             LET $path = $keys[0];
-            LET $range = type::thing('tree_idx', array::append($path, NONE)..=$path);
+            LET $range = type::record('tree_idx', $path..=array::append($path, {}));
             IF array::len($path) == 1 {
                 LET $tops = array::distinct(SELECT VALUE record::id(id)[1] FROM $range WHERE array::len(record::id(id)) >= 2);
                 LET $beside = (SELECT VALUE $this FROM $tops
-                    WHERE type::thing('pe', string::concat(<string> math::floor($this / 4294967296), '_', <string> ($this % 4294967296))).owner != $pe.id);
+                    WHERE type::record('pe', string::concat(<string> math::floor($this / 4294967296), '_', <string> ($this % 4294967296))).owner != $pe.id);
                 RETURN (SELECT VALUE target FROM $range WHERE noun IN $t AND record::id(id)[1] NOTINSIDE $beside);
             } ELSE {
                 RETURN (SELECT VALUE target FROM $range WHERE noun IN $t);

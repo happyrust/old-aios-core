@@ -31,7 +31,7 @@ use std::sync::mpsc::Sender;
 use std::thread;
 use surrealdb::Surreal;
 use surrealdb::engine::any::Any;
-use surrealdb::sql::Thing;
+use surrealdb::types::{RecordId, ToSql};
 use tokio::task;
 use tokio::task::JoinHandle;
 
@@ -72,6 +72,7 @@ pub struct PbsMajorValue {
     pub noun: String,
     pub major: String,
 }
+crate::impl_surreal_value_via_serde!(PbsMajorValue);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PbsConfig {
@@ -369,8 +370,8 @@ pub async fn get_room_level_from_excel_refactor() -> anyhow::Result<SscMajorCode
 
 #[derive(Debug)]
 struct PBSRelate {
-    pub in_id: Thing,
-    pub out_id: Thing,
+    pub in_id: RecordId,
+    pub out_id: RecordId,
     pub order_num: u32,
 }
 
@@ -378,11 +379,11 @@ impl PBSRelate {
     pub fn to_surreal_relate(self, table: &str) -> String {
         format!(
             "relate {}->{}:[{},{}]->{}",
-            self.in_id.to_raw(),
+            self.in_id.to_sql(),
             table,
-            self.out_id.to_raw(),
+            self.out_id.to_sql(),
             self.order_num,
-            self.out_id.to_raw()
+            self.out_id.to_sql()
         )
     }
 }
@@ -394,8 +395,8 @@ pub struct PbsChildOrder(HashMap<String, u32>);
 
 impl PbsChildOrder {
     /// 这个父节点下的下一个序号：从 0 起，跨批次不重复。
-    pub fn next(&mut self, parent: &Thing) -> u32 {
-        let slot = self.0.entry(parent.to_raw()).or_insert(0);
+    pub fn next(&mut self, parent: &RecordId) -> u32 {
+        let slot = self.0.entry(parent.to_sql()).or_insert(0);
         let order = *slot;
         *slot += 1;
         order
@@ -410,7 +411,7 @@ fn swallow_pbs_error(error: &anyhow::Error) {
     crate::note_pbs_write_errors("pbs", [error]);
 }
 
-pub static PBS_ROOT_ID: Lazy<Thing> = Lazy::new(|| Thing::from(("pbs", "0")));
+pub static PBS_ROOT_ID: Lazy<RecordId> = Lazy::new(|| RecordId::new("pbs", "0"));
 pub const PBS_STR: &'static str = "PBS";
 
 /// 骨架表的一行：节点名、类型、父节点名。没有父节点的挂在虚根下。
@@ -440,8 +441,8 @@ fn pbs_fixed_nodes(rows: Vec<PbsFixedRow>) -> (Vec<PbsElement>, Vec<String>) {
         } else {
             0
         };
-        let cur: Thing = ("pbs".to_string(), name_hash.to_string()).into();
-        let owner: Thing = ("pbs".to_string(), owner.to_string()).into();
+        let cur: RecordId = RecordId::new("pbs", name_hash.to_string());
+        let owner: RecordId = RecordId::new("pbs", owner.to_string());
         eles.push(PbsElement {
             id: cur.clone(),
             noun: Some(v.att_type),
@@ -512,19 +513,20 @@ struct PbsRoomNodeResult {
 
 #[derive(Deserialize, Serialize, Debug, Clone)]
 pub struct PbsElement {
-    pub id: Thing,
-    pub owner: Thing,
+    pub id: RecordId,
+    pub owner: RecordId,
     pub refno: Option<RefnoEnum>,
     pub name: String,
     pub noun: Option<String>,
     pub children_cnt: usize,
 }
+crate::impl_surreal_value_via_serde!(PbsElement);
 
 impl Default for PbsElement {
     fn default() -> Self {
         Self {
-            id: Thing::from(("pbs", "0")),
-            owner: Thing::from(("pbs", "-1")),
+            id: RecordId::new("pbs", "0"),
+            owner: RecordId::new("pbs", "-1"),
             refno: None,
             name: String::default(),
             noun: None,
@@ -541,7 +543,7 @@ impl PbsElement {
 
     pub fn gen_sur_json(&self) -> String {
         let mut json_string = serde_json::to_string_pretty(&serde_json::json!({
-            "id": self.id.id.to_raw(),
+            "id": crate::rs_surreal::record_id_key_to_raw(&self.id.key),
             "owner": self.owner,
             "refno": self.refno,
             "name": self.name,
@@ -564,7 +566,7 @@ impl PbsElement {
 
 impl PdmsNodeTrait for PbsElement {
     #[inline]
-    fn get_id(&self) -> Option<&Thing> {
+    fn get_id(&self) -> Option<&RecordId> {
         Some(&self.id)
     }
 
@@ -633,7 +635,7 @@ fn pbs_room_nodes(rooms: HashMap<String, BTreeSet<RoomInfo>>, anchor: &str) -> P
     let mut relate_result = Vec::new();
     let mut name_set = HashSet::new();
     name_set.insert(anchor.to_string());
-    let first_jizhu: Thing = ("pbs".to_string(), PbsElement::id(anchor).to_string()).into();
+    let first_jizhu: RecordId = RecordId::new("pbs", PbsElement::id(anchor).to_string());
     let mut written = HashMap::new();
     // 厂房按名字排：序号进边 id，每次重建的兄弟顺序要一样
     let mut factories: Vec<_> = rooms.into_iter().collect();
@@ -641,7 +643,7 @@ fn pbs_room_nodes(rooms: HashMap<String, BTreeSet<RoomInfo>>, anchor: &str) -> P
     // 将项目中所有的房间，通过厂房 、 层位 、 房间号进行排列和存储
     for (factory_idx, (factory, room)) in factories.into_iter().enumerate() {
         let factory_hash = PbsElement::id(&factory).to_string();
-        let factory_id: Thing = ("pbs".to_string(), factory_hash).into();
+        let factory_id: RecordId = RecordId::new("pbs", factory_hash);
         // 存放厂房
         result.push(PbsElement {
             id: factory_id.clone(),
@@ -660,8 +662,8 @@ fn pbs_room_nodes(rooms: HashMap<String, BTreeSet<RoomInfo>>, anchor: &str) -> P
         // 存放厂房下 安装层位 和 安装分区 两个固定节点
         let install_level = PbsElement::id(&format!("{}安装层位", factory)).to_string(); //将厂房放在一起hash，否则不同厂房的这两个节点会重复
         let install_area = PbsElement::id(&format!("{}安装分区", factory)).to_string();
-        let install_level_id: Thing = ("pbs".to_string(), install_level).into();
-        let install_area_id: Thing = ("pbs".to_string(), install_area).into();
+        let install_level_id: RecordId = RecordId::new("pbs", install_level);
+        let install_area_id: RecordId = RecordId::new("pbs", install_area);
         result.push(PbsElement {
             id: install_level_id.clone(),
             owner: factory_id.clone(),
@@ -703,7 +705,7 @@ fn pbs_room_nodes(rooms: HashMap<String, BTreeSet<RoomInfo>>, anchor: &str) -> P
                 .insert(r.clone());
             // 将厂房和层位放在一起hash，单独的层位hash id会重复
             let level_hash = PbsElement::id(&format!("{}{}", factory, level)).to_string();
-            let level_id: Thing = ("pbs".to_string(), level_hash.clone()).into();
+            let level_id: RecordId = RecordId::new("pbs", level_hash.clone());
             // 层位
             if !level_map.contains(&level) {
                 result.push(PbsElement {
@@ -724,7 +726,7 @@ fn pbs_room_nodes(rooms: HashMap<String, BTreeSet<RoomInfo>>, anchor: &str) -> P
             }
             // 房间：id 用房间码（与构件段的 `fn::room_code` 同口径），显示名仍是房间号
             let room_hash = PbsElement::id(&r.code).to_string();
-            let room_id: Thing = ("pbs".to_string(), room_hash).into();
+            let room_id: RecordId = RecordId::new("pbs", room_hash);
             result.push(PbsElement {
                 id: room_id.clone(),
                 owner: level_id.clone(),
@@ -821,11 +823,11 @@ fn pbs_room_major_nodes(
             // 用房间码算 id：构件段按 `hash(房间码 + 专业)` 找父节点
             let r = r.code.clone();
             let room_hash = PbsElement::id(&r).to_string();
-            let room_id: Thing = ("pbs".to_string(), room_hash).into();
+            let room_id: RecordId = RecordId::new("pbs", room_hash);
             // site 下的专业
             for (site_name, site_order, zones) in &layout {
                 let site_hash = PbsElement::id(&format!("{}{}", &r, site_name)).to_string();
-                let site_id: Thing = ("pbs".to_string(), site_hash).into();
+                let site_id: RecordId = RecordId::new("pbs", site_hash);
                 let Some(site_major) = major_map.get(*site_name) else {
                     continue;
                 };
@@ -846,7 +848,7 @@ fn pbs_room_major_nodes(
                 // 专业下的子专业
                 for (zone, zone_order) in zones {
                     let zone_hash = PbsElement::id(&format!("{}{}", r, zone)).to_string(); // 避免不同专业下的子专业重复
-                    let zone_id: Thing = ("pbs".to_string(), zone_hash).into();
+                    let zone_id: RecordId = RecordId::new("pbs", zone_hash);
                     let Some(zone_major) = major_map.get(*zone) else {
                         continue;
                     };
@@ -987,7 +989,7 @@ async fn set_pbs_bran_node(
         };
         let room_code = node.room_code.clone().unwrap();
         let owner = PbsElement::id(&format!("{}{}", room_code, zone.major)).to_string();
-        let owner_id: Thing = ("pbs".to_string(), owner).into();
+        let owner_id: RecordId = RecordId::new("pbs", owner);
         result.push(PbsElement {
             id: node.id.refno().to_pbs_thing(),
             refno: Some(node.id.clone()),
@@ -1063,7 +1065,7 @@ async fn set_pbs_equi_node(
         };
         let room_code = node.room_code.clone().unwrap();
         let owner = PbsElement::id(&format!("{}{}", room_code, zone.major)).to_string();
-        let owner_id: Thing = ("pbs".to_string(), owner).into();
+        let owner_id: RecordId = RecordId::new("pbs", owner);
         let node_id = node.id.refno().to_pbs_thing();
         result.push(PbsElement {
             id: node_id.clone(),
@@ -1167,7 +1169,7 @@ async fn set_pbs_supp_and_stru_node(
             };
             let room_code = node.room_code.clone().unwrap();
             let owner = PbsElement::id(&format!("{}{}", room_code, zone.major)).to_string();
-            let owner_id: Thing = ("pbs".to_string(), owner).into();
+            let owner_id: RecordId = RecordId::new("pbs", owner);
             let node_id = node.id.refno().to_pbs_thing();
             // 存放 STRU
             result.push(PbsElement {
@@ -1259,9 +1261,9 @@ async fn set_pbs_supp_and_stru_node(
                 continue;
             };
             let fixed_hash = PbsElement::id(&supp_fixed_name[0]);
-            let node_id: Thing = ("pbs".to_string(), fixed_hash.to_string()).into();
+            let node_id: RecordId = RecordId::new("pbs", fixed_hash.to_string());
             let owner = PbsElement::id(&format!("{}{}", room_code, zone.major)).to_string();
-            let owner_id: Thing = ("pbs".to_string(), owner).into();
+            let owner_id: RecordId = RecordId::new("pbs", owner);
             // 存放固定节点
             if !supp_owner_map.contains(&fixed_hash) {
                 result.push(PbsElement {
@@ -1353,6 +1355,7 @@ struct PBSRoomNode {
     pub room_code: Option<String>,
     pub children: Vec<PbsElement>,
 }
+crate::impl_surreal_value_via_serde!(PBSRoomNode);
 
 /// 查找pbs需要的pdms的节点以及房间号
 async fn query_pbs_room_nodes(refnos: &[RefnoEnum]) -> anyhow::Result<Vec<PBSRoomNode>> {
@@ -1362,8 +1365,8 @@ async fn query_pbs_room_nodes(refnos: &[RefnoEnum]) -> anyhow::Result<Vec<PBSRoo
     let refnos = refnos.into_iter().map(|refno| refno.to_pe_key()).join(",");
     let sql = format!(
         r#"
-        select type::thing('pbs',record::id(id)) as id,name,noun,fn::room_code(id)[0] as room_code,
-            (select fn::default_name(id) as name, noun, refno, type::thing('pbs',record::id(id)) as id, type::thing('pbs',record::id(owner)) as owner,
+        select type::record('pbs',record::id(id)) as id,name,noun,fn::room_code(id)[0] as room_code,
+            (select fn::default_name(id) as name, noun, refno, type::record('pbs',record::id(id)) as id, type::record('pbs',record::id(owner)) as owner,
             array::len(<-pe_owner) as children_cnt from (select value in from <-pe_owner)
             ) as children
             from [{}]
@@ -1394,7 +1397,7 @@ async fn query_pbs_children_by_refnos(
     let mut map = HashMap::new();
     let pes = refnos.into_iter().map(|refno| refno.to_pe_key()).join(",");
     let sql = format!(
-        r#"select fn::default_name(id) as name, noun, refno, type::thing('pbs',record::id(id)) as id, type::thing('pbs',record::id(owner)) as owner, array::len(<-pe_owner) as children_cnt  from array::flatten(select value in from [{}]<-pe_owner)"#,
+        r#"select fn::default_name(id) as name, noun, refno, type::record('pbs',record::id(id)) as id, type::record('pbs',record::id(owner)) as owner, array::len(<-pe_owner) as children_cnt  from array::flatten(select value in from [{}]<-pe_owner)"#,
         pes
     );
     let mut response = SUL_DB.query(sql).await?;
@@ -1524,7 +1527,7 @@ fn pbs_room_nodes_follow_the_given_room_list() {
         refno: RefnoEnum::from(refno),
         code: code.to_string(),
     };
-    let pbs = |name: &str| -> Thing { ("pbs".to_string(), PbsElement::id(name).to_string()).into() };
+    let pbs = |name: &str| -> RecordId { RecordId::new("pbs", PbsElement::id(name).to_string()) };
     // 1LR 不在 ARCH 站点下，vendor 自己查不到；清单给了就建
     let rooms = HashMap::from([
         (
@@ -1556,7 +1559,7 @@ fn pbs_room_nodes_follow_the_given_room_list() {
 
 #[test]
 fn pbs_factories_are_numbered_by_name() {
-    let pbs = |name: &str| -> Thing { ("pbs".to_string(), PbsElement::id(name).to_string()).into() };
+    let pbs = |name: &str| -> RecordId { RecordId::new("pbs", PbsElement::id(name).to_string()) };
     let factories = ["9AB", "1RX", "2RX", "1LR", "3RX", "2LR"];
     let rooms: HashMap<String, BTreeSet<RoomInfo>> = factories
         .iter()
@@ -1574,14 +1577,14 @@ fn pbs_factories_are_numbered_by_name() {
     let mut sorted = factories.to_vec();
     sorted.sort();
     for (idx, factory) in sorted.iter().enumerate() {
-        let edge = format!("relate {}->{}:[{},{}]->{}", pbs(factory).to_raw(), PBS_OWNER, jizhu.to_raw(), idx, jizhu.to_raw());
+        let edge = format!("relate {}->{}:[{},{}]->{}", pbs(factory).to_sql(), PBS_OWNER, jizhu.to_sql(), idx, jizhu.to_sql());
         assert!(nodes.relates.contains(&edge), "厂房按名字编号：{edge}");
     }
 }
 
 #[test]
 fn pbs_room_nodes_hang_factories_under_the_given_anchor() {
-    let pbs = |name: &str| -> Thing { ("pbs".to_string(), PbsElement::id(name).to_string()).into() };
+    let pbs = |name: &str| -> RecordId { RecordId::new("pbs", PbsElement::id(name).to_string()) };
     let rooms = HashMap::from([(
         "1RX".to_string(),
         BTreeSet::from([RoomInfo {
@@ -1593,8 +1596,8 @@ fn pbs_room_nodes_hang_factories_under_the_given_anchor() {
     let nodes = pbs_room_nodes(rooms, "二号机组");
     let factory = nodes.elements.iter().find(|e| e.id == pbs("1RX")).expect("厂房节点");
     assert_eq!(factory.owner, pbs("二号机组"), "厂房挂在调用方给的节点下");
-    let anchor = pbs("二号机组").to_raw();
-    let edge = format!("relate {}->{}:[{},0]->{}", pbs("1RX").to_raw(), PBS_OWNER, anchor, anchor);
+    let anchor = pbs("二号机组").to_sql();
+    let edge = format!("relate {}->{}:[{},0]->{}", pbs("1RX").to_sql(), PBS_OWNER, anchor, anchor);
     assert!(nodes.relates.contains(&edge), "父边也指向它：{edge}");
     assert!(
         nodes.elements.iter().all(|e| e.owner != pbs(PBS_FACTORY_ANCHOR)),
@@ -1604,7 +1607,7 @@ fn pbs_room_nodes_hang_factories_under_the_given_anchor() {
 
 #[test]
 fn pbs_fixed_nodes_follow_the_given_rows() {
-    let pbs = |name: &str| -> Thing { ("pbs".to_string(), PbsElement::id(name).to_string()).into() };
+    let pbs = |name: &str| -> RecordId { RecordId::new("pbs", PbsElement::id(name).to_string()) };
     let row = |name: &str, owner: Option<&str>| PbsFixedRow {
         name: name.to_string(),
         att_type: "SSC".to_string(),
@@ -1616,7 +1619,7 @@ fn pbs_fixed_nodes_follow_the_given_rows() {
         row("NI", Some("安装厂房")),
     ]);
 
-    let root: Thing = PBS_ROOT_ID.clone();
+    let root: RecordId = PBS_ROOT_ID.clone();
     let names: Vec<&str> = elements.iter().map(|e| e.name.as_str()).collect();
     assert_eq!(names, ["/*", "总图", "安装厂房", "NI"], "虚根在最前，后面按行的先后");
     assert_eq!(elements[0].id, root);
@@ -1631,8 +1634,8 @@ fn pbs_fixed_nodes_follow_the_given_rows() {
         "节点 id 是名字的哈希，父节点按名字找"
     );
     assert_eq!(elements[3].noun.as_deref(), Some("SSC"));
-    let edge = |child: &Thing, parent: &Thing, order: u32| {
-        format!("relate {}->{}:[{},{}]->{}", child.to_raw(), PBS_OWNER, parent.to_raw(), order, parent.to_raw())
+    let edge = |child: &RecordId, parent: &RecordId, order: u32| {
+        format!("relate {}->{}:[{},{}]->{}", child.to_sql(), PBS_OWNER, parent.to_sql(), order, parent.to_sql())
     };
     assert_eq!(
         relates,
@@ -1647,7 +1650,7 @@ fn pbs_fixed_nodes_follow_the_given_rows() {
 
 #[test]
 fn pbs_room_major_nodes_follow_the_given_codes_and_names() {
-    let pbs = |name: &str| -> Thing { ("pbs".to_string(), PbsElement::id(name).to_string()).into() };
+    let pbs = |name: &str| -> RecordId { RecordId::new("pbs", PbsElement::id(name).to_string()) };
     let rooms = HashMap::from([(
         "1RX".to_string(),
         BTreeSet::from([RoomInfo {
@@ -1676,7 +1679,7 @@ fn pbs_room_major_nodes_follow_the_given_codes_and_names() {
     .collect();
     let (elements, relates) = pbs_room_major_nodes(&rooms, &level, &names);
 
-    let found = |id: Thing| elements.iter().find(|e| e.id == id).map(|e| (e.owner.clone(), e.name.clone()));
+    let found = |id: RecordId| elements.iter().find(|e| e.id == id).map(|e| (e.owner.clone(), e.name.clone()));
     assert_eq!(
         found(pbs("1RX-R162T")),
         Some((pbs("1RX-R162"), "工艺布置专业".to_string())),
@@ -1692,14 +1695,14 @@ fn pbs_room_major_nodes_follow_the_given_codes_and_names() {
     assert_eq!(found(pbs("1RX-R162XZONE")), None, "专业不建，它下面的子专业也不建");
     assert_eq!(elements.len(), 5, "T、PIPEP、W、WATRP、WATRSU");
     assert_eq!(relates.len(), elements.len(), "每个节点一条父边");
-    let room = pbs("1RX-R162").to_raw();
-    let edge = format!("relate {}->{}:[{},1]->{}", pbs("1RX-R162W").to_raw(), PBS_OWNER, room, room);
+    let room = pbs("1RX-R162").to_sql();
+    let edge = format!("relate {}->{}:[{},1]->{}", pbs("1RX-R162W").to_sql(), PBS_OWNER, room, room);
     assert!(relates.contains(&edge), "专业按第一次出现的先后编号：{edge}");
 }
 
 #[test]
 fn equi_children_keep_a_sube_that_has_no_children() {
-    let pbs = |id: &str| -> Thing { ("pbs".to_string(), id.to_string()).into() };
+    let pbs = |id: &str| -> RecordId { RecordId::new("pbs", id.to_string()) };
     let element = |id: &str, owner: &str, noun: &str| PbsElement {
         id: pbs(id),
         owner: pbs(owner),
@@ -1716,7 +1719,7 @@ fn equi_children_keep_a_sube_that_has_no_children() {
     let sube_children = HashMap::from([(RefnoEnum::from("24381_3"), vec![element("24381_4", "24381_3", "CYLI")])]);
     let (mut result, mut relates) = (Vec::new(), Vec::new());
     push_equi_children(children, &sube_children, &mut result, &mut relates);
-    let ids: Vec<String> = result.iter().map(|e| e.id.id.to_raw()).collect();
+    let ids: Vec<String> = result.iter().map(|e| crate::rs_surreal::record_id_key_to_raw(&e.id.key)).collect();
     assert_eq!(ids, ["24381_2", "24381_4", "24381_3", "24381_5"], "没有子节点的 SUBE（24381_5）也写节点");
     assert_eq!(relates.len(), result.len(), "每个节点一条父边，没有指向空节点的边");
 }
@@ -1738,8 +1741,8 @@ fn pbs_write_errors_count_every_error_and_keep_the_first_few() {
 
 #[test]
 fn pbs_child_order_never_repeats_under_one_parent() {
-    let room_pipe: Thing = ("pbs".to_string(), "1".to_string()).into();
-    let room_hvac: Thing = ("pbs".to_string(), "2".to_string()).into();
+    let room_pipe: RecordId = RecordId::new("pbs", "1");
+    let room_hvac: RecordId = RecordId::new("pbs", "2");
     let mut orders = PbsChildOrder::default();
     // 两个 ZONE 的 BRAN、再一台 EQUI 挂到同一个「房间-专业」下：序号接着排；另一个父节点从 0 起
     let taken = [

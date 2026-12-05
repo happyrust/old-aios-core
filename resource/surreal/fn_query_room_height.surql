@@ -37,7 +37,7 @@ DEFINE FUNCTION fn::room_panels_of($deep: array) {
 // 底标高
 REMOVE FUNCTION fn::room_height;
 DEFINE FUNCTION fn::room_height($pe:record) {
-    let $pe_id = type::thing('pe', record::id($pe));
+    let $pe_id = type::record('pe', record::id($pe));
     let $noun = $pe.refno.TYPE;
     // 面板几何读法（2026-10-29 修）：room_relate.in 是面板 pe，几何在**普通表**
     // inst_relate:⟨ref0_ref1⟩ 上（不是从 pe 出去的边），所以旧写法
@@ -53,8 +53,8 @@ DEFINE FUNCTION fn::room_height($pe:record) {
         array::filter(
             array::map(
                 fn::room_panels_of(fn::subtree_depth($pe_id, 1, 2)),
-                |$p| type::thing('inst_relate', record::id($p)).aabb_d.mins[2]
-                    ?? type::thing('room_panel_anchor', record::id($p)).min_z
+                |$p| type::record('inst_relate', record::id($p)).aabb_d.mins[2]
+                    ?? type::record('room_panel_anchor', record::id($p)).min_z
             ),
             |$v| $v != NONE
         )
@@ -62,8 +62,8 @@ DEFINE FUNCTION fn::room_height($pe:record) {
         array::filter(
             array::map(
                 fn::room_panels_of(array::flatten($pe_id<-pe_owner.in.id)),
-                |$p| type::thing('inst_relate', record::id($p)).aabb_d.mins[2]
-                    ?? type::thing('room_panel_anchor', record::id($p)).min_z
+                |$p| type::record('inst_relate', record::id($p)).aabb_d.mins[2]
+                    ?? type::record('room_panel_anchor', record::id($p)).min_z
             ),
             |$v| $v != NONE
         )
@@ -71,8 +71,8 @@ DEFINE FUNCTION fn::room_height($pe:record) {
         array::filter(
             array::map(
                 fn::room_panels_of([$pe_id]),
-                |$p| type::thing('inst_relate', record::id($p)).aabb_d.mins[2]
-                    ?? type::thing('room_panel_anchor', record::id($p)).min_z
+                |$p| type::record('inst_relate', record::id($p)).aabb_d.mins[2]
+                    ?? type::record('room_panel_anchor', record::id($p)).min_z
             ),
             |$v| $v != NONE
         )
@@ -84,7 +84,7 @@ DEFINE FUNCTION fn::room_height($pe:record) {
 // 必然来自同一块面板；两处分别 distinct 的旧写法不保证这一点。
 REMOVE FUNCTION fn::room_top_height;
 DEFINE FUNCTION fn::room_top_height($pe:record) {
-    let $pe_id = type::thing('pe', record::id($pe));
+    let $pe_id = type::record('pe', record::id($pe));
     let $noun = $pe.refno.TYPE;
     return
     // EQUI可能有两层
@@ -92,8 +92,8 @@ DEFINE FUNCTION fn::room_top_height($pe:record) {
         array::filter(
             array::map(
                 fn::room_panels_of(fn::subtree_depth($pe_id, 1, 2)),
-                |$p| type::thing('inst_relate', record::id($p)).aabb_d.maxs[2]
-                    ?? type::thing('room_panel_anchor', record::id($p)).max_z
+                |$p| type::record('inst_relate', record::id($p)).aabb_d.maxs[2]
+                    ?? type::record('room_panel_anchor', record::id($p)).max_z
             ),
             |$v| $v != NONE
         )
@@ -101,8 +101,8 @@ DEFINE FUNCTION fn::room_top_height($pe:record) {
         array::filter(
             array::map(
                 fn::room_panels_of(array::flatten($pe_id<-pe_owner.in.id)),
-                |$p| type::thing('inst_relate', record::id($p)).aabb_d.maxs[2]
-                    ?? type::thing('room_panel_anchor', record::id($p)).max_z
+                |$p| type::record('inst_relate', record::id($p)).aabb_d.maxs[2]
+                    ?? type::record('room_panel_anchor', record::id($p)).max_z
             ),
             |$v| $v != NONE
         )
@@ -110,8 +110,8 @@ DEFINE FUNCTION fn::room_top_height($pe:record) {
         array::filter(
             array::map(
                 fn::room_panels_of([$pe_id]),
-                |$p| type::thing('inst_relate', record::id($p)).aabb_d.maxs[2]
-                    ?? type::thing('room_panel_anchor', record::id($p)).max_z
+                |$p| type::record('inst_relate', record::id($p)).aabb_d.maxs[2]
+                    ?? type::record('room_panel_anchor', record::id($p)).max_z
             ),
             |$v| $v != NONE
         )
