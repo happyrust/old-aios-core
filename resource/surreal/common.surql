@@ -664,12 +664,29 @@ DEFINE TABLE IF NOT EXISTS pe_owner SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS his_pe SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS ses SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS inst_relate SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS inst_info SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS inst_geo SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS tubi_relate SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS geo_relate SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS aabb SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS trans SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS room_relate SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS room_panel_relate SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS room_data SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS room_panel_anchor SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS pe_ptset SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS UDA SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS ATT_UDA SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS ATT_UDA_H SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS pe_ses_h SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS MDB SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS WORL SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS CURD SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS model_line SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS spatial_epoch SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS queue_control SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS datacenter_delete SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS datacenter_version SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS udas SCHEMALESS;
 
 -- 一个元素在 tree_idx 里的键。库里没有这个元素回 NONE。规则与后端建索引时相同：沿 owner 往上，
@@ -864,10 +881,25 @@ DEFINE FUNCTION OVERWRITE fn::subtree_depth($r: record, $min_depth: int, $max_de
         };
     };
     LET $d0 = IF $min_depth <= 0 AND $max_depth >= 0 AND record::exists($pe_id) { [$pe_id] } ELSE { [] };
-    LET $d1 = IF $min_depth <= 1 AND $max_depth >= 1 { array::flatten($pe_id<-pe_owner.in.id) } ELSE { [] };
-    LET $d2 = IF $min_depth <= 2 AND $max_depth >= 2 { array::flatten(array::flatten($pe_id<-pe_owner.in<-pe_owner.in.id)) } ELSE { [] };
-    LET $d3 = IF $min_depth <= 3 AND $max_depth >= 3 { array::flatten(array::flatten(array::flatten($pe_id<-pe_owner.in<-pe_owner.in<-pe_owner.in.id))) } ELSE { [] };
-    RETURN array::flatten([$d0, $d1, $d2, $d3]);
+    LET $l1 = IF $max_depth >= 1 {
+        array::filter(array::flatten($pe_id<-pe_owner.in), |$v| type::is_record($v))
+    } ELSE { [] };
+    LET $l2 = IF $max_depth >= 2 {
+        array::filter(
+            array::flatten(array::map($l1, |$p| array::flatten($p<-pe_owner.in))),
+            |$v| type::is_record($v)
+        )
+    } ELSE { [] };
+    LET $l3 = IF $max_depth >= 3 {
+        array::filter(
+            array::flatten(array::map($l2, |$p| array::flatten($p<-pe_owner.in))),
+            |$v| type::is_record($v)
+        )
+    } ELSE { [] };
+    LET $d1 = IF $min_depth <= 1 AND $max_depth >= 1 { $l1 } ELSE { [] };
+    LET $d2 = IF $min_depth <= 2 AND $max_depth >= 2 { $l2 } ELSE { [] };
+    LET $d3 = IF $min_depth <= 3 AND $max_depth >= 3 { $l3 } ELSE { [] };
+    RETURN array::filter(array::flatten([$d0, $d1, $d2, $d3]), |$v| type::is_record($v));
 };
 
 -- anc 尾部定位（层级查询优化 P3 的读侧便捷层）：anc = 自身→顶（含自身），

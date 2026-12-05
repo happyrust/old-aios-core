@@ -78,7 +78,7 @@ remove function if exists fn::room_vote_codes;
 // `$edge.in` 只在判过非空之后取：在 NONE 上取字段会让整条语句报错（mem 引擎实测）。
 DEFINE FUNCTION fn::room_vote_codes($members: array) {
     let $edges = array::filter(
-        array::map($members, |$m| {
+        array::map(array::filter($members, |$m| type::is_record($m)), |$m| {
             let $id = type::record('pe', record::id($m));
             let $edge = fn::room_relate_of($id);
             return if $edge == NONE { NONE } else {
@@ -96,7 +96,7 @@ DEFINE FUNCTION fn::room_vote_codes($members: array) {
     if array::len($edges) == 0 {
         return [];
     };
-    let $groups = (select panel, room_num, array::first(member) as member, count() as n,
+    let $groups = (select panel, room_num, array::first(array::group(member)) as member, count() as n,
         math::sum(inside) as inside, math::sum(dist) as dist
         from $edges group by panel, room_num);
     let $coded = array::filter(
@@ -144,7 +144,7 @@ DEFINE FUNCTION fn::room_code($pe:record) {
     if $query_type == 'BRAN' {
         let $child_room_codes = array::distinct(array::complement(
             (select value type::record('room_data', record::id(id)).room
-                from array::flatten($pe_id<-pe_owner.in.id)),
+                from array::filter(array::flatten($pe_id<-pe_owner.in.id), |$v| type::is_record($v))),
             [NONE, '']
         ));
         if array::len($child_room_codes) > 0 {
@@ -172,7 +172,7 @@ DEFINE FUNCTION fn::room_code($pe:record) {
     };
     // BRAN 回整张名次表，首个是得票最多的房间。
     if $noun == 'BRAN' {
-        return fn::room_vote_codes(array::flatten($pe_id<-pe_owner.in.id));
+        return fn::room_vote_codes(array::filter(array::flatten($pe_id<-pe_owner.in.id), |$v| type::is_record($v)));
     };
     if $noun == 'SUPPO' || $noun == 'ZONE' {
         let $codes = fn::room_vote_codes(fn::subtree_depth($pe_id, 3, 3));
