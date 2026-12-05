@@ -74,13 +74,13 @@ pub async fn build_cate_relate_on(
         if $a == none {{
             for $table in [{}] {{
                 for $e in (select REFNO, SPRE from type::table($table) where SPRE != NONE and REFNO != NONE) {{
-                    let $id = type::thing("cate_relate", record::id($e.REFNO));
+                    let $id = type::record("cate_relate", record::id($e.REFNO));
                     relate ($e.REFNO)->$id->($e.SPRE);
                 }}
             }};
 
             for $e in (select REFNO, CATR from type::table("SPCO") where CATR != NONE and REFNO != NONE) {{
-                let $id = type::thing("cate_relate", record::id($e.REFNO));
+                let $id = type::record("cate_relate", record::id($e.REFNO));
                 relate ($e.REFNO)->$id->($e.CATR);
             }}
         }}

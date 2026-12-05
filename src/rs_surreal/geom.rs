@@ -38,9 +38,9 @@ pub async fn fetch_loops_and_height(refno: RefnoEnum) -> anyhow::Result<(Vec<Vec
     let sql = format!(
         r#"
         select value (select value [
-            in.refno.POS[0] ?? type::thing("PAVE", record::id(in)).POS[0] ?? type::thing("VERT", record::id(in)).POS[0],
-            in.refno.POS[1] ?? type::thing("PAVE", record::id(in)).POS[1] ?? type::thing("VERT", record::id(in)).POS[1],
-            in.refno.FRAD ?? type::thing("PAVE", record::id(in)).FRAD ?? type::thing("VERT", record::id(in)).FRAD
+            in.refno.POS[0] ?? type::record("PAVE", record::id(in)).POS[0] ?? type::record("VERT", record::id(in)).POS[0],
+            in.refno.POS[1] ?? type::record("PAVE", record::id(in)).POS[1] ?? type::record("VERT", record::id(in)).POS[1],
+            in.refno.FRAD ?? type::record("PAVE", record::id(in)).FRAD ?? type::record("VERT", record::id(in)).FRAD
         ] from <-pe_owner) from
             (select value in from {0}<-pe_owner where in.noun in ["LOOP", "PLOO"]);
         array::complement((select value refno.HEIG from [ (select value in.id from only {0}<-pe_owner where in.noun in ["LOOP", "PLOO"] limit 1), {0}]), [none])[0];
@@ -49,7 +49,8 @@ pub async fn fetch_loops_and_height(refno: RefnoEnum) -> anyhow::Result<(Vec<Vec
     );
     // println!(" fetch_loops_and_height sql is {}", &sql);
     let mut response = super::staging::data_db().query(&sql).await.unwrap();
-    let points: Vec<Vec<Vec3>> = response.take(0)?;
+    use crate::rs_surreal::IndexedResultsSerdeExt;
+    let points: Vec<Vec<Vec3>> = response.take_serde(0)?;
     let height: Option<f32> = response.take(1)?;
 
     Ok((points, height.unwrap_or_default()))
@@ -124,6 +125,8 @@ pub struct RefnoHasNegPosInfo {
     pub negs: Vec<RefnoEnum>,
 }
 
+crate::impl_surreal_value_via_serde!(RefnoHasNegPosInfo);
+
 /// 后面再创建一个 compound 的关系，负责连接这个参考号对应的 info，并标记为 compound， compound 优先
 /// 是
 ///返回有负实体和正实体的参考号集合，还有对应的NOUN
@@ -196,7 +199,7 @@ pub async fn query_refnos_has_pos_neg_map(
 /// `ptset_row`——`pe_ptset:{pe}` 整行（点集），没有行时为 none。
 fn ptset_map_projection(pe: &str) -> String {
     format!(
-        "(select ptset from only type::thing('pe_ptset', record::id({pe}))) as ptset_row"
+        "(select ptset from only type::record('pe_ptset', record::id({pe}))) as ptset_row"
     )
 }
 
@@ -329,6 +332,8 @@ pub struct PtsetResult {
     pub transform: Transform,
     pub points: Vec<Vec3>,
 }
+
+crate::impl_surreal_value_via_serde!(PtsetResult);
 
 pub async fn query_ptset(refno: RefnoEnum) -> anyhow::Result<Option<PtsetResult>> {
     let sql = format!(

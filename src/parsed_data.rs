@@ -95,6 +95,8 @@ pub struct CateAxisParam {
     pub pconnect: String,
 }
 
+crate::impl_surreal_value_via_serde!(CateAxisParam);
+
 impl CateAxisParam {
     pub fn transformed(&self, trans: &Transform) -> Self {
         let mut axis = self.clone();

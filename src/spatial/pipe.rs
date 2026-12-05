@@ -65,13 +65,14 @@ pub async fn valve_nearest_floor(valve: RefnoEnum) -> anyhow::Result<Option<(Ref
 
 /// 一个阀门自己的 `inst_relate.aabb.d`；没有几何时为 `None`。
 async fn valve_own_aabb(valve: RefnoEnum) -> anyhow::Result<Option<Aabb>> {
-    #[derive(serde::Deserialize)]
+    #[derive(serde::Serialize, serde::Deserialize)]
     struct Row {
         aabb: Option<Aabb>,
     }
+    crate::impl_surreal_value_via_serde!(Row);
     let mut response = SUL_DB
         .query(format!(
-            "SELECT type::thing('inst_relate', record::id(id)).aabb.d AS aabb FROM ONLY {};",
+            "SELECT type::record('inst_relate', record::id(id)).aabb.d AS aabb FROM ONLY {};",
             valve.to_pe_key()
         ))
         .await?
@@ -119,14 +120,15 @@ pub async fn cal_valve_nearest_floor() -> anyhow::Result<usize> {
             .map(RefnoEnum::to_pe_key)
             .collect::<Vec<_>>()
             .join(",");
-        #[derive(serde::Deserialize)]
+        #[derive(serde::Serialize, serde::Deserialize)]
         struct Row {
             id: RefnoEnum,
             aabb: Option<Aabb>,
         }
+        crate::impl_surreal_value_via_serde!(Row);
         let mut response = SUL_DB
             .query(format!(
-                "SELECT id, type::thing('inst_relate', record::id(id)).aabb.d AS aabb FROM [{keys}];"
+                "SELECT id, type::record('inst_relate', record::id(id)).aabb.d AS aabb FROM [{keys}];"
             ))
             .await?
             .check()?;

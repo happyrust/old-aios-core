@@ -30,7 +30,7 @@ use sea_query::{Alias, MysqlQueryBuilder};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::str::FromStr;
-use surrealdb::sql::{Id, Thing};
+use surrealdb::types::{Kind, RecordIdKey, SurrealValue, Value, kind};
 
 ///带名称的属性map
 #[derive(
@@ -437,6 +437,20 @@ impl From<SurlValue> for NamedAttrMap {
             }
         }
         Self { map }
+    }
+}
+
+impl SurrealValue for NamedAttrMap {
+    fn kind_of() -> Kind {
+        kind!(any)
+    }
+
+    fn into_value(self) -> Value {
+        surrealdb::types::SerdeWrapper(self).into_value()
+    }
+
+    fn from_value(value: Value) -> surrealdb::Result<Self> {
+        Ok(Self::from(value))
     }
 }
 

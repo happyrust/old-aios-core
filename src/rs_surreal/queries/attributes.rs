@@ -47,7 +47,7 @@ impl AttributeQueryService {
                 let execution_time = start_time.elapsed().as_millis() as u64;
                 QueryErrorHandler::log_query_execution(&sql, execution_time);
 
-                let named_attmap: NamedAttrMap = value.into_inner().into();
+                let named_attmap: NamedAttrMap = value.into();
                 
                 // 缓存结果
                 QUERY_CACHE.set_attributes(refno, named_attmap.clone()).await;
@@ -93,39 +93,63 @@ impl AttributeQueryService {
                 QueryErrorHandler::log_query_execution(&sql, execution_time);
 
                 // 获得 UDA 的 map
-                let o: surrealdb::sql::Value = response.take(0)?;
-                let mut named_attmap: NamedAttrMap = o.into_inner().into();
+                let o: SurlValue = response.take(0)?;
+                let mut named_attmap: NamedAttrMap = o.into();
 
                 // 处理 UDA 数据
-                let o: surrealdb::sql::Value = response.take(1)?;
-                let array: Vec<SurlValue> = o.into_inner().try_into().unwrap();
-                let uda_kvs: Vec<surrealdb::sql::Object> =
-                    array.into_iter().map(|x| x.try_into().unwrap()).collect();
+                let o: SurlValue = response.take(1)?;
+                let array: Vec<SurlValue> = o.into_t().unwrap_or_default();
+                let uda_kvs: Vec<surrealdb::types::Object> = array
+                    .into_iter()
+                    .filter_map(|x| x.into_t().ok())
+                    .collect();
 
                 for map in uda_kvs {
-                    let uname: String = map.get("u").unwrap().clone().try_into().unwrap();
-                    let utype: String = map.get("t").unwrap().clone().try_into().unwrap();
+                    let uname: String = map
+                        .get("u")
+                        .cloned()
+                        .unwrap_or_default()
+                        .into_t()
+                        .unwrap_or_default();
+                    let utype: String = map
+                        .get("t")
+                        .cloned()
+                        .unwrap_or_default()
+                        .into_t()
+                        .unwrap_or_default();
                     if uname.as_str() == ":NONE" || uname.as_str() == ":unset" || uname.is_empty() {
                         continue;
                     }
-                    let v = map.get("v").unwrap().clone();
+                    let v = map.get("v").cloned().unwrap_or_default();
                     let att_value = NamedAttrValue::from((utype.as_str(), v));
                     named_attmap.insert(uname, att_value);
                 }
 
                 // 处理覆盖数据
-                let o: surrealdb::sql::Value = response.take(2)?;
-                let array: Vec<SurlValue> = o.into_inner().try_into().unwrap();
-                let overwrite_kvs: Vec<surrealdb::sql::Object> =
-                    array.into_iter().map(|x| x.try_into().unwrap()).collect();
+                let o: SurlValue = response.take(2)?;
+                let array: Vec<SurlValue> = o.into_t().unwrap_or_default();
+                let overwrite_kvs: Vec<surrealdb::types::Object> = array
+                    .into_iter()
+                    .filter_map(|x| x.into_t().ok())
+                    .collect();
 
                 for map in overwrite_kvs {
-                    let uname: String = map.get("u").unwrap().clone().try_into().unwrap();
-                    let utype: String = map.get("t").unwrap().clone().try_into().unwrap();
+                    let uname: String = map
+                        .get("u")
+                        .cloned()
+                        .unwrap_or_default()
+                        .into_t()
+                        .unwrap_or_default();
+                    let utype: String = map
+                        .get("t")
+                        .cloned()
+                        .unwrap_or_default()
+                        .into_t()
+                        .unwrap_or_default();
                     if uname.as_str() == ":NONE" || uname.as_str() == ":unset" || uname.is_empty() {
                         continue;
                     }
-                    let v = map.get("v").unwrap().clone();
+                    let v = map.get("v").cloned().unwrap_or_default();
                     let att_value = NamedAttrValue::from((utype.as_str(), v));
                     named_attmap.insert(uname, att_value);
                 }

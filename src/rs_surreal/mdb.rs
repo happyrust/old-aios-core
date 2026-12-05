@@ -233,19 +233,20 @@ pub async fn get_mdb_world_site_pes(
 /// 纯数字字符串改成整数；已经是整数则不写。不是纯数字的字符串留下并打印，
 /// 避免 `<int>` 遇到非数字时把整批更新打断。
 pub async fn repair_string_db_styp() -> anyhow::Result<usize> {
-    #[derive(Deserialize)]
+    #[derive(Serialize, Deserialize)]
     struct CountRow {
         n: usize,
     }
+    crate::impl_surreal_value_via_serde!(CountRow);
 
     let mut response = SUL_DB
         .query(
             r#"
             SELECT count() AS n FROM DB
-            WHERE type::is::string(STYP) AND string::matches(STYP, "^[0-9]+$")
+            WHERE type::is_string(STYP) AND string::matches(STYP, "^[0-9]+$")
             GROUP ALL;
             SELECT id, STYP FROM DB
-            WHERE type::is::string(STYP) AND !string::matches(STYP, "^[0-9]+$");
+            WHERE type::is_string(STYP) AND !string::matches(STYP, "^[0-9]+$");
             "#,
         )
         .await
@@ -263,7 +264,7 @@ pub async fn repair_string_db_styp() -> anyhow::Result<usize> {
             .query(
                 r#"
                 UPDATE DB SET STYP = <int>STYP
-                WHERE type::is::string(STYP) AND string::matches(STYP, "^[0-9]+$");
+                WHERE type::is_string(STYP) AND string::matches(STYP, "^[0-9]+$");
                 "#,
             )
             .await

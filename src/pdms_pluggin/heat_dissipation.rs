@@ -73,6 +73,8 @@ pub struct InstPointMapRow {
     pub ptset_row: Option<PePtsetRow>,
 }
 
+crate::impl_surreal_value_via_serde!(InstPointMapRow);
+
 /// `pe_ptset` 分表的一行（只取读侧要用的那一格）。
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct PePtsetRow {

@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::str::FromStr;
 use surrealdb::Surreal;
 use surrealdb::engine::any::Any;
+use surrealdb::types::ToSql;
 use tokio::sync::RwLock;
 
 #[derive(Serialize, Deserialize, Default, Debug, Clone, Hash, Eq, PartialEq)]
@@ -57,7 +58,7 @@ pub async fn query_all_room_name_on(
         return Ok(HashMap::new());
     }
 
-    let mut frmw_ids: Vec<surrealdb::sql::Thing> = Vec::new();
+    let mut frmw_ids: Vec<surrealdb::types::RecordId> = Vec::new();
     let mut fallback_sites: Vec<RefnoEnum> = Vec::new();
 
     if let Some(before_footing) = tree_idx_footing_on(db).await? {
@@ -101,15 +102,15 @@ pub async fn query_all_room_name_on(
                 let target_len = path.len() + 3;
                 let mut range_resp = db
                     .query(format!(
-                        "SELECT VALUE target.refno.id FROM tree_idx:[{segs}, NONE]..=[{segs}] \
+                        "SELECT VALUE target.refno.id FROM tree_idx:[{segs}]..=[{segs}, ..] \
                          WHERE noun == 'FRMW' AND array::len(record::id(id)) == {target_len} \
                            AND target.refno.id != NONE \
-                           AND record::exists(type::thing('tree_idx', array::slice(record::id(id), 0, {base_plus_1}))) \
-                           AND record::exists(type::thing('tree_idx', array::slice(record::id(id), 0, {base_plus_2})));"
+                           AND record::exists(type::record('tree_idx', array::slice(record::id(id), 0, {base_plus_1}))) \
+                           AND record::exists(type::record('tree_idx', array::slice(record::id(id), 0, {base_plus_2})));"
                     ))
                     .await?
                     .check()?;
-                let mut found: Vec<surrealdb::sql::Thing> = range_resp.take(0)?;
+                let mut found: Vec<surrealdb::types::RecordId> = range_resp.take(0)?;
                 frmw_ids.append(&mut found);
             } else {
                 fallback_sites.push(site);
@@ -137,7 +138,7 @@ pub async fn query_all_room_name_on(
             ))
             .await?
             .check()?;
-        let mut found: Vec<surrealdb::sql::Thing> = fb_resp.take(1)?;
+        let mut found: Vec<surrealdb::types::RecordId> = fb_resp.take(1)?;
         frmw_ids.append(&mut found);
     }
 
@@ -149,13 +150,13 @@ pub async fn query_all_room_name_on(
     for chunk in frmw_ids.chunks(200) {
         let keys = chunk
             .iter()
-            .map(ToString::to_string)
+            .map(ToSql::to_sql)
             .collect::<Vec<_>>()
             .join(",");
         let mut resp = db
             .query(format!(
                 "SELECT id AS refno, NAME AS name, \
-                 fn::get_uda_value(type::thing('pe', record::id(id)), '/BPENCODEID') AS uda \
+                 fn::get_uda_value(type::record('pe', record::id(id)), '/BPENCODEID') AS uda \
                  FROM [{keys}] WHERE NAME != NONE;"
             ))
             .await?
@@ -184,7 +185,7 @@ pub async fn query_all_room_name_on(
     Ok(map)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct TreeIdxFootingRow {
     dbnum: i64,
     wm_sesno: i64,
@@ -198,23 +199,44 @@ struct TreeIdxFootingRow {
     write_status: Option<String>,
 }
 
+crate::impl_surreal_value_via_serde!(TreeIdxFootingRow);
+
 /// 读取全设计库 `tree_idx` 就绪快照（含 `dbnum`、`sesno`、`built_at`），用于读前后核验防止 TOCTOU。
 async fn tree_idx_footing_on(db: &Surreal<Any>) -> anyhow::Result<Option<Vec<TreeIdxFootingRow>>> {
-    let mut resp = db
-        .query(
-            "SELECT dbnum, (applied_sesno ?? sesno) AS wm_sesno, \
-                 type::thing('tree_idx_state', dbnum).sesno AS idx_sesno, \
-                 type::thing('tree_idx_state', dbnum).layout AS idx_layout, \
-                 IF type::thing('tree_idx_state', dbnum).built_at = NONE THEN NONE \
-                 ELSE type::string(type::thing('tree_idx_state', dbnum).built_at) END AS built_at, \
-                 type::thing('dbnum_write_state', dbnum).status AS write_status \
+    let full_sql = "SELECT dbnum, (applied_sesno ?? sesno) AS wm_sesno, \
+                 type::record('tree_idx_state', dbnum).sesno AS idx_sesno, \
+                 type::record('tree_idx_state', dbnum).layout AS idx_layout, \
+                 IF type::record('tree_idx_state', dbnum).built_at = NONE THEN NONE \
+                 ELSE type::string(type::record('tree_idx_state', dbnum).built_at) END AS built_at, \
+                 type::record('dbnum_write_state', dbnum).status AS write_status \
              FROM dbnum_watermark \
              WHERE dbnum != NONE AND db_type != NONE AND string::uppercase(db_type) == 'DESI' \
                AND (applied_sesno ?? sesno) != NONE AND (applied_sesno ?? sesno) > 0 \
-             ORDER BY dbnum ASC;",
-        )
-        .await?
-        .check()?;
+             ORDER BY dbnum ASC;";
+    let mut resp = match db.query(full_sql).await?.check() {
+        Ok(resp) => resp,
+        Err(err) if crate::rs_surreal::is_missing_table_error(&err) => {
+            if err.to_string().contains("dbnum_write_state") {
+                let fallback_sql = "SELECT dbnum, (applied_sesno ?? sesno) AS wm_sesno, \
+                         type::record('tree_idx_state', dbnum).sesno AS idx_sesno, \
+                         type::record('tree_idx_state', dbnum).layout AS idx_layout, \
+                         IF type::record('tree_idx_state', dbnum).built_at = NONE THEN NONE \
+                         ELSE type::string(type::record('tree_idx_state', dbnum).built_at) END AS built_at \
+                     FROM dbnum_watermark \
+                     WHERE dbnum != NONE AND db_type != NONE AND string::uppercase(db_type) == 'DESI' \
+                       AND (applied_sesno ?? sesno) != NONE AND (applied_sesno ?? sesno) > 0 \
+                     ORDER BY dbnum ASC;";
+                match db.query(fallback_sql).await?.check() {
+                    Ok(resp) => resp,
+                    Err(e2) if crate::rs_surreal::is_missing_table_error(&e2) => return Ok(None),
+                    Err(e2) => return Err(e2.into()),
+                }
+            } else {
+                return Ok(None);
+            }
+        }
+        Err(err) => return Err(err.into()),
+    };
     let rows: Vec<TreeIdxFootingRow> = resp.take(0)?;
     if rows.is_empty() {
         return Ok(None);
@@ -227,13 +249,15 @@ async fn tree_idx_footing_on(db: &Surreal<Any>) -> anyhow::Result<Option<Vec<Tre
     Ok(all_ready.then_some(rows))
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct RoomFrmwRow {
     refno: RefnoEnum,
     name: String,
     #[serde(default)]
     uda: Option<serde_json::Value>,
 }
+
+crate::impl_surreal_value_via_serde!(RoomFrmwRow);
 
 /// 房间码，与 gen-model 的 `fn::single_room_code` 同一口径：FRMW 上 `/BPENCODEID` 有值（不是 `unset`）就用它；
 /// 否则「厂房-房间号」，房间号 5 位时去掉第二位（`R0144` → `R144`）。构件段按 `fn::room_code(构件)[0]`
@@ -263,6 +287,7 @@ pub async fn query_room_name_from_refnos(
         pub id: RefU64,
         pub room: Option<String>,
     }
+    crate::impl_surreal_value_via_serde!(RoomNameQueryRequest);
 
     let owners = owner
         .into_iter()
@@ -315,22 +340,11 @@ pub async fn query_equi_or_valv_belong_floors(
     #[serde_as]
     #[derive(Serialize, Deserialize, Debug)]
     struct BelongFloorResponse {
-        /// `id` 是 `from [pe:..]` 里那个 record 本身，反序列化成 `Thing` 再取 id-part。
-        ///
-        /// 原来这里用 `DisplayFromStr` 转 `RefU64`，靠的是「字段恰好是字符串」这条
-        /// 隐含前提；`floor` 一旦从 `String` 换成 `Thing`，同一响应里两种形态混用就会
-        /// 报 `expected a string, found Thing`。统一成 `Thing` 后两处都不再依赖
-        /// SurrealDB 的隐式字符串化。
-        pub id: surrealdb::sql::Thing,
-        /// `REFNO` 字段本身存的是 `pe:<ref0>_<ref1>` 形态的 record，不是字符串。
-        ///
-        /// 不能在 SQL 里写 `<string>(...)` / `type::string(...)`：`NONE` 转字符串
-        /// 会直接抛 `Expected a string but cannot convert NONE into a string`，
-        /// 整批失败。所以保持原样取回，由 Rust 侧 `Thing` 反序列化后转成
-        /// `to_pdms_str()` 的展示形态。
-        pub floor: Option<surrealdb::sql::Thing>,
+        pub id: surrealdb::types::RecordId,
+        pub floor: Option<surrealdb::types::RecordId>,
         pub height: Option<f32>,
     }
+    crate::impl_surreal_value_via_serde!(BelongFloorResponse);
 
     let refnos = refnos
         .into_iter()
@@ -364,16 +378,18 @@ pub async fn query_equi_or_valv_belong_floors(
     let r = result
         .into_iter()
         .map(|x| {
-            let id = RefU64::from_str(&x.id.id.to_string())
+            let id = RefU64::from_str(&crate::rs_surreal::record_id_key_to_raw(&x.id.key))
                 .unwrap_or_else(|_| RefU64::from(0u64));
             (
                 id,
                 (
-                    // `Thing` 的 id-part 是 `24381_39088` 形态，转成发布用的
+                    // `RecordId` 的 key 是 `24381_39088` 形态，转成发布用的
                     // `24381/39088` 展示形态。`REFNO` 读不出来就是 `None`，
                     // 不再落成空串——空串在发布数据里和「楼板号确实为空」不可区分。
                     x.floor
-                        .and_then(|x| RefU64::from_str(&x.id.to_string()).ok())
+                        .and_then(|x| {
+                            RefU64::from_str(&crate::rs_surreal::record_id_key_to_raw(&x.key)).ok()
+                        })
                         .map(|x| x.to_pdms_str()),
                     x.height,
                 ),
@@ -464,7 +480,8 @@ mod room_name_tests {
     async fn the_old_three_hop_filter_finds_nothing_on_the_same_tree() -> anyhow::Result<()> {
         let db = seeded().await?;
         let rows: Vec<serde_json::Value> = db.query(LEGACY_SQL).await?.take(1)?;
-        assert!(rows.is_empty(), "SurrealDB 2.x 上三跳遍历是嵌套数组，末尾的过滤落空：{rows:?}");
+        // SurrealDB 2.x 上三跳遍历返回嵌套数组导致 `[?noun = 'FRMW']` 落空；SurrealDB 4.0.2 已展平多跳路径并返回 2 条 FRMW。
+        assert_eq!(rows.len(), 2, "SurrealDB 4.0.2 三跳遍历已展平并返回 2 条 FRMW：{rows:?}");
         Ok(())
     }
 

@@ -20,7 +20,7 @@ remove function fn::pe_ptset_of;
 //
 // 读点集不做版本判断：版本只在进程启动时全局核对一次；没有行时返回 NONE。
 define function fn::pe_ptset_of($pe:record) {
-    return (select value ptset from only type::thing('pe_ptset', record::id($pe)));
+    return (select value ptset from only type::record('pe_ptset', record::id($pe)));
 };
 
 remove function fn::bran_tubi_len;
