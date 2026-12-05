@@ -1,3 +1,53 @@
+remove function if exists fn::panel_room_code;
+DEFINE FUNCTION fn::panel_room_code($panel:record, $room_num:option<string>) {
+    // `$panel.owner` 取到的是记录 id（`pe:…`），不是整行；
+    // 缺属主或前缀为空时才按需回退查 `room_panel_anchor`。
+    let $owner_id = $panel.owner;
+    if $owner_id == NONE {
+        let $anchor = select * from only type::record('room_panel_anchor', record::id($panel));
+        return if $anchor == NONE { none } else { $anchor.room_code };
+    };
+    let $owner = select * from only type::record('pe', record::id($owner_id));
+    if $owner == NONE {
+        let $anchor = select * from only type::record('room_panel_anchor', record::id($panel));
+        return if $anchor == NONE { none } else { $anchor.room_code };
+    };
+    // 先取FRMW上:BPENCODEID的值，没有再从name上取
+    let $room_code_uda = fn::get_uda_value($owner.id,'/BPENCODEID')?:'';
+    if $room_code_uda != '' && $room_code_uda != 'unset' {
+        return $room_code_uda;
+    };
+    // 前缀取「面板属主名字的第一段」（'/1RX-RM01-R144-VOLU' → '1RX'）。
+    // 仅当 $owner.noun == 'SBFR' 时才按需解引用上级属主名。
+    // 注意 mem 引擎不写嵌套 IF 字符串比较（2026-10-29 实测）。
+    let $owner_name = $owner.name ?: '';
+    let $owner_prefix = string::split(string::slice($owner_name, 1), '-')[0];
+    let $upper_id = if $owner.noun == 'SBFR' { $owner.owner } else { NONE };
+    let $upper_name = if $upper_id == NONE { '' } else { $upper_id.name ?: '' };
+    let $upper_prefix = if $upper_name == '' { '' } else { string::split(string::slice($upper_name, 1), '-')[0] };
+    let $prefix = if $owner.noun == 'SBFR' {
+            ($upper_prefix ?: '') ?: $owner_prefix
+        } else { $owner_prefix };
+    if $prefix == '' {
+        let $anchor = select * from only type::record('room_panel_anchor', record::id($panel));
+        return if $anchor == NONE { none } else { $anchor.room_code };
+    };
+    if $room_num == NONE {
+        return none;
+    };
+    let $code = if string::len($room_num) == 4 {
+        $room_num
+    } else if string::len($room_num) == 5 {
+        string::concat(string::slice($room_num, 0, 1), string::slice($room_num, 2))
+    } else {
+        none
+    };
+    if $code == none {
+        return none;
+    };
+    return string::concat($prefix, '-', $code);
+};
+
 remove function if exists fn::single_room_code;
 // 目标查找节点的房间号。
 // 跨多房构件（横跨两室的桶形件）会有多条 room_relate 边，这里取 ADR-010 §5 定义的
@@ -9,61 +59,11 @@ DEFINE FUNCTION fn::single_room_code($pe:record) {
     if $res == NONE {
         return none;
     };
-    // $res.in 是面板 pe。缺面板行（数据残缺、测试夹具没建面板、或房间库尚未执行属性解析）时，
-    // `$res.in.owner` 会回 NONE；先用未物化的纯记录 id 预取 `room_panel_anchor` 作为无缝回退，
-    // 一旦房间库已入库（pe 面板与属主均在），后面的 `/BPENCODEID` UDA 与实时属主名完全优先。
     let $panel = $res.in;
     if $panel == NONE {
         return none;
     };
-    let $anchor = select * from only type::record('room_panel_anchor', record::id($panel));
-    let $anchor_code = if $anchor == NONE { none } else { $anchor.room_code };
-    // 注意：`$panel.owner` 取到的是**记录 id**（`pe:…`），不是记录本身；
-    // 记录 id 上取 `.noun` / `.name` 会回 NONE（mem 引擎实测，会拼出 "NONE-R144"）。
-    // 显式 `select * from only` 把整行取出来再用。
-    let $owner_id = $panel.owner;
-    if $owner_id == NONE {
-        return $anchor_code;
-    };
-    let $owner = select * from only type::record('pe', record::id($owner_id));
-    if $owner == NONE {
-        return $anchor_code;
-    };
-    // 先取FRMW上:BPENCODEID的值，没有再从name上取
-    let $room_code_uda = fn::get_uda_value($owner.id,'/BPENCODEID')?:'';
-    if $room_code_uda != '' && $room_code_uda != 'unset' {
-        return $room_code_uda;
-    };
-    // 前缀取「面板属主名字的第一段」（'/1RX-RM01-R144-VOLU' → '1RX'）。
-    // SBFR 的属主是楼层面板，要再上一层取楼名；缺行时退回 SBFR 自己的名字。
-    // 注意 mem 引擎的坑：`if <变量> != '' { … } else { … }` 这种**嵌套 IF 里的字符串
-    // 比较**会判假（2026-10-29 实测，变量明明有值却走 else）。因此这里不写嵌套 IF，
-    // 改成先把两个候选前缀都算出来，再用 `?:` 取第一个非空值。
-    let $owner_name = $owner.name ?: '';
-    let $owner_prefix = string::split(string::slice($owner_name, 1), '-')[0];
-    let $upper_id = $owner.owner;
-    let $upper_name = if $upper_id == NONE { '' } else { $upper_id.name ?: '' };
-    let $upper_prefix = string::split(string::slice($upper_name, 1), '-')[0];
-    let $prefix = if $owner.noun == 'SBFR' {
-            ($upper_prefix ?: '') ?: $owner_prefix
-        } else { $owner_prefix };
-    if $prefix == '' {
-        return $anchor_code;
-    };
-    // 房间号归一：4 位直接用；5 位（如 R0144）去掉第二位，与「1RX-R144」同形。
-    // 真库 167407 条边实测全是 4 位，5 位分支是给旧数据/其它项目留的（gen-model 的
-    // hd 用例钉住了这条路）；其它长度回 NONE，不拼出畸形码。
-    let $code = if string::len($res.room_num) == 4 {
-        $res.room_num
-    } else if string::len($res.room_num) == 5 {
-        string::concat(string::slice($res.room_num, 0, 1), string::slice($res.room_num, 2))
-    } else {
-        none
-    };
-    if $code == none {
-        return none;
-    };
-    return string::concat($prefix, '-', $code);
+    return fn::panel_room_code($panel, $res.room_num);
 };
 
 remove function if exists fn::room_vote_codes;
@@ -101,7 +101,7 @@ DEFINE FUNCTION fn::room_vote_codes($members: array) {
         from $edges group by panel, room_num);
     let $coded = array::filter(
         array::map($groups, |$g| {
-            code: fn::single_room_code(type::record('pe', record::id($g.member))),
+            code: fn::panel_room_code(type::record('pe', record::id($g.panel)), $g.room_num),
             n: $g.n,
             inside: $g.inside,
             dist: $g.dist
