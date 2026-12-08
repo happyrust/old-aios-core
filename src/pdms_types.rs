@@ -708,7 +708,7 @@ pub struct AttrInfo {
     /// 51/52 表示「值本身是一个属性键 / noun 键」，core 在读路径上对这两类走
     /// `DB_Uda::oldToNew` 做旧键归一化（ADR-032 边界 B）。
     ///
-    /// `None` = **尚未采集**，不是「取值为 0」：现有 `all_attr_info.json` 里一个都没有，
+    /// `None` = **尚未采集**，不是「取值为 0」：旧全量属性表里一个都没有，
     /// 采下来之前任何按 51/52 分派的逻辑都必须把 `None` 当作「不知道」而非「不是」。
     #[serde(default)]
     pub ityp: Option<i32>,
