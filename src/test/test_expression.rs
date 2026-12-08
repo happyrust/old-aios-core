@@ -31,10 +31,6 @@ fn test_parse_complex_expression() {
     dbg!(dir);
     assert_eq!(dir.y, 1.0);
 
-    let test_if = "if(0.0==1.0, 1.0, 2.0+5.0)";
-    use evalexpr::*;
-    dbg!(eval(test_if));
-
     // min (500,3000)
     let mut test_if = "min (500,3000) ";
     let result = eval_str_to_f64(test_if, &context, "").unwrap();

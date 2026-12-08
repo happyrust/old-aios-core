@@ -18,7 +18,7 @@ use dashmap::DashSet;
 use glam::{Vec3, bool, i32, u64};
 use nalgebra::Point3;
 use parry3d::bounding_volume::Aabb;
-use serde_derive::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use serde_with::serde_as;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;

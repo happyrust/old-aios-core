@@ -585,8 +585,8 @@ pub fn eval_str_to_f64(
     match interp(&final_expr) {
         Ok(val) => Ok(f64_round_3(val).into()),
         Err(_) => {
-            return if let Ok(mut val) = evalexpr::eval(&final_expr) {
-                return Ok(f64_round_3(val.as_float()?).into());
+            return if let Ok(val) = evalexpr::eval(&final_expr) {
+                return Ok(f64_round_3(val.as_number()?).into());
             } else if let Ok(mut stack) = Stack::init(&final_expr) {
                 stack.eval().ok_or(anyhow::anyhow!(format!(
                     "后缀表达式求解失败 {}",
@@ -595,11 +595,6 @@ pub fn eval_str_to_f64(
             } else {
                 #[cfg(debug_assertions)]
                 println!("输入表达式有误 : {}", &input_expr);
-                // dbg!(&context);
-                // println!("计算后表达式 : {}", &result_string);
-                // let refno_str = context.get("RS_CATR_REFNO").unwrap().as_str();
-                // let refno = RefU64::from_str(refno_str)?;
-                // dbg!(interface.unwrap().aios_core::get_named_attmap(refno).await.unwrap());
                 Err(anyhow::anyhow!(format!("求解失败 {}", &input_expr)))
             };
         }
