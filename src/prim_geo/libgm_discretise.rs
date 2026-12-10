@@ -9,7 +9,7 @@
 //! 那个键的一部分（gen-model `specs/009-retire-occ` T041 / ADR-044 决策 2）——单位行的
 //! 半径恒为 1，真实尺寸只在实例变换的 `scale` 里，所以段数**必须在归一化之前、在原件
 //! 上**算好，随单位参数一起落库。算键的是本 crate 的 `prim_geo::*`，规则只能住在它
-//! 够得着的地方。gen-model 的 `fast_model::libgm_discretise` 原样重导出这里的每一项，
+//! 够得着的地方。gen-model 的 `aios_mesh_tessellate::libgm_discretise` 原样重导出这里的每一项，
 //! 轮廓 / 截面那一半（`span_*` / `profile_*`，不进键）留在那边。
 //!
 //! 为什么要照抄而不是"差不多就行"：`cancelFacets` **只消全等重叠**（同文 §6.11）。
