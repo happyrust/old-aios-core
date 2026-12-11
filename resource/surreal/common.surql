@@ -958,9 +958,11 @@ REMOVE FUNCTION fn::room_relate_of;
 -- 没有排序键时取到哪条由存储顺序决定：全量重建时碰巧稳定，一旦改成增量、边删了
 -- 再写回去就会变，表现为材料表房间号无规律跳动且无任何日志（ADR-010 §5 / 缺陷 D7）。
 --
--- 排序键由 save_room_relate 写入：inside_count 是元素 AABB 八顶点落在面板内的个数，
--- center_dist 是元素中心到面板中心的距离。第三级 room_num 保证全序，
--- 使旧数据（缺前两个字段）也有确定结果。
+-- 排序键由 save_room_relate 写入：overlap_fraction 是元素与房间实体的重叠体积占元素体积
+-- 的比例（精确网格求交，2026-12 起写入；元素非流形时缺省），inside_count 是元素 AABB
+-- 八顶点落在面板内的个数，center_dist 是元素中心到面板中心的距离。末级 room_num 保证全序，
+-- 使旧数据（缺前几个字段）也有确定结果。缺 overlap_fraction 的边按 NONE 排在降序末尾，
+-- 与 gen-model `room_membership_api::edge_cmp` / `query_service::read_room_memberships` 同序。
 --
 -- `and out.deleted != true`（2026-10-30 修）：构件被删后 `pe` 行会留 `deleted=true`
 -- 而 `room_relate` 边不清，真库实测有 196 条这样的脏边（BEND 44 / FTUB 152），
@@ -970,7 +972,7 @@ REMOVE FUNCTION fn::room_relate_of;
 DEFINE FUNCTION fn::room_relate_of($pe: record) {
     return (select * from $pe<-room_relate
             where out.deleted != true
-            order by inside_count desc, center_dist asc, room_num asc
+            order by overlap_fraction desc, inside_count desc, center_dist asc, room_num asc
             limit 1)[0];
 };
 
