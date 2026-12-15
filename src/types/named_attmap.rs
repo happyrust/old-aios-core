@@ -30,7 +30,7 @@ use sea_query::{Alias, MysqlQueryBuilder};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::str::FromStr;
-use surrealdb::types::{Kind, RecordIdKey, SurrealValue, Value, kind};
+use surrealdb::types::{Kind, Number as SurlNumber, RecordId, RecordIdKey, SurrealValue, Value, kind};
 
 ///带名称的属性map
 #[derive(
@@ -85,16 +85,20 @@ impl NamedAttrMap {
 
 impl BytesTrait for NamedAttrMap {}
 
-fn i32_from_number(n: &surrealdb::sql::Number) -> i32 {
-    match n {
-        surrealdb::sql::Number::Int(i) => *i as i32,
-        surrealdb::sql::Number::Float(f) => *f as i32,
-        surrealdb::sql::Number::Decimal(d) => d
+// SurrealDB 4.x 的 `Number` 除 Int / Float / Decimal 外还有 I8…U64、F16、F32、BigDecimal 等窄/宽类型。
+// 先 `widened()` 收敛为 Int / Float / Decimal / BigDecimal，再按 2.1（只有 Int / Float / Decimal）
+// 的口径取值，保证 fd5591e 引入的解码语义在 4.x 上逐值一致。
+fn i32_from_number(n: &SurlNumber) -> i32 {
+    match n.widened() {
+        SurlNumber::Int(i) => i as i32,
+        SurlNumber::Float(f) => f as i32,
+        SurlNumber::Decimal(d) => d
             .to_string()
             .split('.')
             .next()
             .and_then(|s| s.parse::<i32>().ok())
             .unwrap_or_default(),
+        SurlNumber::BigDecimal(_) => n.to_int().map(|i| i as i32).unwrap_or_default(),
         _ => 0,
     }
 }
@@ -104,32 +108,40 @@ fn u32_from_i64(i: i64) -> u32 {
         .unwrap_or_else(|_| i32::try_from(i).map(|x| x as u32).unwrap_or(i as u32))
 }
 
-fn u32_from_number(n: &surrealdb::sql::Number) -> u32 {
-    match n {
-        surrealdb::sql::Number::Int(i) => u32_from_i64(*i),
-        surrealdb::sql::Number::Float(f) => *f as u32,
-        surrealdb::sql::Number::Decimal(d) => d
+fn u32_from_number(n: &SurlNumber) -> u32 {
+    match n.widened() {
+        SurlNumber::Int(i) => u32_from_i64(i),
+        SurlNumber::Float(f) => f as u32,
+        SurlNumber::Decimal(d) => d
             .to_string()
             .split('.')
             .next()
             .and_then(|s| s.parse::<i64>().ok())
             .map(u32_from_i64)
             .unwrap_or_default(),
+        SurlNumber::BigDecimal(_) => n.to_int().map(u32_from_i64).unwrap_or_default(),
         _ => 0,
     }
 }
 
-fn f32_from_number(n: &surrealdb::sql::Number) -> f32 {
-    match n {
-        surrealdb::sql::Number::Float(f) => *f as f32,
-        surrealdb::sql::Number::Int(i) => *i as f32,
-        surrealdb::sql::Number::Decimal(d) => d.to_string().parse::<f32>().unwrap_or_default(),
+fn f32_from_number(n: &SurlNumber) -> f32 {
+    match n.widened() {
+        SurlNumber::Float(f) => f as f32,
+        SurlNumber::Int(i) => i as f32,
+        SurlNumber::Decimal(d) => d.to_string().parse::<f32>().unwrap_or_default(),
+        SurlNumber::BigDecimal(_) => n.to_f64().map(|f| f as f32).unwrap_or_default(),
         _ => 0.0,
     }
 }
 
-fn thing_to_named_ref(record: Thing) -> NamedAttrValue {
-    if matches!(record.id, Id::Array(_)) {
+/// 2.1 中 `Number::Int(_)` 的判定。4.x 的窄整型（I8…U32、不超过 i64::MAX 的 U64）同样视为整数；
+/// F16/F32 视为浮点，超出 i64 的 U64 视为 Decimal（与 `Number::widened` 一致）。
+fn number_is_int(n: &SurlNumber) -> bool {
+    matches!(n.widened(), SurlNumber::Int(_))
+}
+
+fn thing_to_named_ref(record: RecordId) -> NamedAttrValue {
+    if matches!(record.key, RecordIdKey::Array(_)) {
         NamedAttrValue::RefnoEnumType(record.into())
     } else {
         NamedAttrValue::RefU64Type(record.into())
@@ -139,24 +151,23 @@ fn thing_to_named_ref(record: Thing) -> NamedAttrValue {
 fn decode_natural_surl_value(v: SurlValue) -> Option<NamedAttrValue> {
     match v {
         SurlValue::Bool(b) => Some(NamedAttrValue::BoolType(b)),
-        SurlValue::Number(surrealdb::sql::Number::Int(i)) => Some(match i32::try_from(i) {
-            Ok(val) => NamedAttrValue::IntegerType(val),
-            Err(_) => NamedAttrValue::LongType(i),
-        }),
-        SurlValue::Number(ref n @ surrealdb::sql::Number::Float(_))
-        | SurlValue::Number(ref n @ surrealdb::sql::Number::Decimal(_)) => {
-            Some(NamedAttrValue::F32Type(f32_from_number(n)))
+        SurlValue::Number(ref n) if number_is_int(n) => {
+            let i = n.to_int().unwrap_or_default();
+            Some(match i32::try_from(i) {
+                Ok(val) => NamedAttrValue::IntegerType(val),
+                Err(_) => NamedAttrValue::LongType(i),
+            })
         }
-        SurlValue::Number(n) => Some(NamedAttrValue::F32Type(f32_from_number(&n))),
-        SurlValue::Strand(s) => Some(NamedAttrValue::StringType(s.0)),
-        SurlValue::Thing(record) => Some(thing_to_named_ref(record)),
-        SurlValue::Array(items) if !items.0.is_empty() => {
-            let entries = items.0;
-            if entries.iter().all(|x| matches!(x, SurlValue::Thing(_))) {
+        SurlValue::Number(ref n) => Some(NamedAttrValue::F32Type(f32_from_number(n))),
+        SurlValue::String(s) => Some(NamedAttrValue::StringType(s)),
+        SurlValue::RecordId(record) => Some(thing_to_named_ref(record)),
+        SurlValue::Array(items) if !items.is_empty() => {
+            let entries = items.into_vec();
+            if entries.iter().all(|x| matches!(x, SurlValue::RecordId(_))) {
                 let refs = entries
                     .into_iter()
                     .filter_map(|x| match x {
-                        SurlValue::Thing(r) => Some(r.into()),
+                        SurlValue::RecordId(r) => Some(r.into()),
                         _ => None,
                     })
                     .collect();
@@ -171,19 +182,19 @@ fn decode_natural_surl_value(v: SurlValue) -> Option<NamedAttrValue> {
                         })
                         .collect(),
                 ))
-            } else if entries.iter().all(|x| matches!(x, SurlValue::Strand(_))) {
+            } else if entries.iter().all(|x| matches!(x, SurlValue::String(_))) {
                 Some(NamedAttrValue::StringArrayType(
                     entries
                         .into_iter()
                         .filter_map(|x| match x {
-                            SurlValue::Strand(s) => Some(s.0),
+                            SurlValue::String(s) => Some(s),
                             _ => None,
                         })
                         .collect(),
                 ))
             } else if entries
                 .iter()
-                .all(|x| matches!(x, SurlValue::Number(surrealdb::sql::Number::Int(_))))
+                .all(|x| matches!(x, SurlValue::Number(n) if number_is_int(n)))
             {
                 Some(NamedAttrValue::IntArrayType(
                     entries
@@ -229,10 +240,9 @@ fn decode_typed_surl_value(key: &str, v: SurlValue) -> Option<NamedAttrValue> {
             other => decode_natural_surl_value(other),
         },
         Some(AttrSemanticType::BoolArray) => match &v {
-            SurlValue::Array(items) if items.0.iter().all(|x| matches!(x, SurlValue::Bool(_))) => {
+            SurlValue::Array(items) if items.iter().all(|x| matches!(x, SurlValue::Bool(_))) => {
                 Some(NamedAttrValue::BoolArrayType(
                     items
-                        .0
                         .iter()
                         .filter_map(|x| match x {
                             SurlValue::Bool(b) => Some(*b),
@@ -248,12 +258,9 @@ fn decode_typed_surl_value(key: &str, v: SurlValue) -> Option<NamedAttrValue> {
             _ => decode_natural_surl_value(v),
         },
         Some(AttrSemanticType::IntArray) => match &v {
-            SurlValue::Array(items)
-                if items.0.iter().all(|x| matches!(x, SurlValue::Number(_))) =>
-            {
+            SurlValue::Array(items) if items.iter().all(|x| matches!(x, SurlValue::Number(_))) => {
                 Some(NamedAttrValue::IntArrayType(
                     items
-                        .0
                         .iter()
                         .filter_map(|x| match x {
                             SurlValue::Number(n) => Some(i32_from_number(n)),
@@ -269,12 +276,9 @@ fn decode_typed_surl_value(key: &str, v: SurlValue) -> Option<NamedAttrValue> {
             _ => decode_natural_surl_value(v),
         },
         Some(AttrSemanticType::DoubleArray) => match &v {
-            SurlValue::Array(items)
-                if items.0.iter().all(|x| matches!(x, SurlValue::Number(_))) =>
-            {
+            SurlValue::Array(items) if items.iter().all(|x| matches!(x, SurlValue::Number(_))) => {
                 Some(NamedAttrValue::F32VecType(
                     items
-                        .0
                         .iter()
                         .filter_map(|x| match x {
                             SurlValue::Number(n) => Some(f32_from_number(n)),
@@ -287,11 +291,9 @@ fn decode_typed_surl_value(key: &str, v: SurlValue) -> Option<NamedAttrValue> {
         },
         Some(AttrSemanticType::Vec3) => match &v {
             SurlValue::Array(items)
-                if !items.0.is_empty()
-                    && items.0.iter().all(|x| matches!(x, SurlValue::Number(_))) =>
+                if !items.is_empty() && items.iter().all(|x| matches!(x, SurlValue::Number(_))) =>
             {
                 let p: Vec<f32> = items
-                    .0
                     .iter()
                     .filter_map(|x| match x {
                         SurlValue::Number(n) => Some(f32_from_number(n)),
@@ -307,19 +309,16 @@ fn decode_typed_surl_value(key: &str, v: SurlValue) -> Option<NamedAttrValue> {
             _ => decode_natural_surl_value(v),
         },
         Some(AttrSemanticType::String) => match v {
-            SurlValue::Strand(s) => Some(NamedAttrValue::StringType(s.0)),
+            SurlValue::String(s) => Some(NamedAttrValue::StringType(s)),
             other => decode_natural_surl_value(other),
         },
         Some(AttrSemanticType::StringArray) => match &v {
-            SurlValue::Array(items)
-                if items.0.iter().all(|x| matches!(x, SurlValue::Strand(_))) =>
-            {
+            SurlValue::Array(items) if items.iter().all(|x| matches!(x, SurlValue::String(_))) => {
                 Some(NamedAttrValue::StringArrayType(
                     items
-                        .0
                         .iter()
                         .filter_map(|x| match x {
-                            SurlValue::Strand(s) => Some(s.0.clone()),
+                            SurlValue::String(s) => Some(s.clone()),
                             _ => None,
                         })
                         .collect(),
@@ -328,7 +327,7 @@ fn decode_typed_surl_value(key: &str, v: SurlValue) -> Option<NamedAttrValue> {
             _ => decode_natural_surl_value(v),
         },
         Some(AttrSemanticType::Word) => match v {
-            SurlValue::Strand(s) => Some(NamedAttrValue::WordType(s.0)),
+            SurlValue::String(s) => Some(NamedAttrValue::WordType(s)),
             SurlValue::Number(ref n) => {
                 Some(NamedAttrValue::WordType(dehash_word_number(u32_from_number(n))))
             }
@@ -337,16 +336,14 @@ fn decode_typed_surl_value(key: &str, v: SurlValue) -> Option<NamedAttrValue> {
         Some(AttrSemanticType::WordArray) => match &v {
             SurlValue::Array(items)
                 if items
-                    .0
                     .iter()
-                    .all(|x| matches!(x, SurlValue::Strand(_) | SurlValue::Number(_))) =>
+                    .all(|x| matches!(x, SurlValue::String(_) | SurlValue::Number(_))) =>
             {
                 Some(NamedAttrValue::StringArrayType(
                     items
-                        .0
                         .iter()
                         .filter_map(|x| match x {
-                            SurlValue::Strand(s) => Some(s.0.clone()),
+                            SurlValue::String(s) => Some(s.clone()),
                             SurlValue::Number(n) => Some(dehash_word_number(u32_from_number(n))),
                             _ => None,
                         })
@@ -356,17 +353,16 @@ fn decode_typed_surl_value(key: &str, v: SurlValue) -> Option<NamedAttrValue> {
             _ => decode_natural_surl_value(v),
         },
         Some(AttrSemanticType::Element) => match v {
-            SurlValue::Thing(record) => Some(thing_to_named_ref(record)),
-            SurlValue::Strand(s) => Some(NamedAttrValue::ElementType(s.0)),
+            SurlValue::RecordId(record) => Some(thing_to_named_ref(record)),
+            SurlValue::String(s) => Some(NamedAttrValue::ElementType(s)),
             SurlValue::Array(ref items)
-                if !items.0.is_empty()
-                    && items.0.iter().all(|x| matches!(x, SurlValue::Thing(_))) =>
+                if !items.is_empty()
+                    && items.iter().all(|x| matches!(x, SurlValue::RecordId(_))) =>
             {
                 let refs = items
-                    .0
                     .iter()
                     .filter_map(|x| match x {
-                        SurlValue::Thing(id) => Some(id.clone().into()),
+                        SurlValue::RecordId(id) => Some(id.clone().into()),
                         _ => None,
                     })
                     .collect();
@@ -376,20 +372,19 @@ fn decode_typed_surl_value(key: &str, v: SurlValue) -> Option<NamedAttrValue> {
         },
         Some(AttrSemanticType::ElementArray) => match v {
             SurlValue::Array(ref items)
-                if items.0.iter().all(|x| matches!(x, SurlValue::Thing(_))) =>
+                if items.iter().all(|x| matches!(x, SurlValue::RecordId(_))) =>
             {
                 Some(NamedAttrValue::RefU64Array(
                     items
-                        .0
                         .iter()
                         .filter_map(|x| match x {
-                            SurlValue::Thing(id) => Some(id.clone().into()),
+                            SurlValue::RecordId(id) => Some(id.clone().into()),
                             _ => None,
                         })
                         .collect(),
                 ))
             }
-            SurlValue::Thing(record) => Some(NamedAttrValue::RefU64Array(vec![record.into()])),
+            SurlValue::RecordId(record) => Some(NamedAttrValue::RefU64Array(vec![record.into()])),
             other => decode_natural_surl_value(other),
         },
         None => decode_natural_surl_value(v),
@@ -399,8 +394,8 @@ fn decode_typed_surl_value(key: &str, v: SurlValue) -> Option<NamedAttrValue> {
 impl From<SurlValue> for NamedAttrMap {
     fn from(s: SurlValue) -> Self {
         let mut map = BTreeMap::default();
-        if let surrealdb::sql::Value::Object(o) = s {
-            for (k, v) in o.0 {
+        if let SurlValue::Object(o) = s {
+            for (k, v) in o {
                 if k == "id" || matches!(v, SurlValue::None | SurlValue::Null) {
                     continue;
                 }
@@ -416,7 +411,7 @@ impl From<SurlValue> for NamedAttrMap {
                     continue;
                 }
                 if k == "REFNO" || k == "OWNER" {
-                    let named_value = if let SurlValue::Thing(record) = v {
+                    let named_value = if let SurlValue::RecordId(record) = v {
                         thing_to_named_ref(record)
                     } else {
                         NamedAttrValue::InvalidType
@@ -425,10 +420,12 @@ impl From<SurlValue> for NamedAttrMap {
                     continue;
                 }
                 if k == "TYPE" {
-                    map.insert(
-                        k,
-                        NamedAttrValue::StringType(v.try_into().unwrap_or_default()),
-                    );
+                    // 与 2.1 的 `String::try_from(Value)` 同义：只认字符串，其它类型取空串。
+                    let type_name = match v {
+                        SurlValue::String(s) => s,
+                        _ => String::default(),
+                    };
+                    map.insert(k, NamedAttrValue::StringType(type_name));
                     continue;
                 }
                 if let Some(named_value) = decode_typed_surl_value(&k, v) {
@@ -1564,17 +1561,17 @@ impl NamedAttrMap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use surrealdb::sql::{Array, Number, Object, Strand};
+    use surrealdb::types::{Array, Number, Object};
 
     fn pe_thing(id: &str) -> SurlValue {
-        SurlValue::Thing(Thing::from(("pe".to_string(), id.to_string())))
+        SurlValue::RecordId(RecordId::new("pe", id.to_string()))
     }
 
     #[test]
     fn named_attr_map_from_surl_decodes_catalog_vir_and_unlisted_nouns() {
         let mut obj = BTreeMap::new();
-        obj.insert("id".to_string(), SurlValue::Thing(Thing::from(("HROD".to_string(), "100_1".to_string()))));
-        obj.insert("TYPE".to_string(), SurlValue::Strand(Strand::from("HROD")));
+        obj.insert("id".to_string(), SurlValue::RecordId(RecordId::new("HROD", "100_1".to_string())));
+        obj.insert("TYPE".to_string(), SurlValue::String("HROD".to_string()));
         obj.insert("REFNO".to_string(), pe_thing("100_1"));
         obj.insert("OWNER".to_string(), pe_thing("100_0"));
         obj.insert("SESNO".to_string(), SurlValue::Number(Number::Int(7)));
@@ -1598,7 +1595,7 @@ mod tests {
             "PURP".to_string(),
             SurlValue::Number(Number::Int(db1_hash("FLOW") as i64)),
         );
-        obj.insert("JUSL".to_string(), SurlValue::Strand(Strand::from("CENT")));
+        obj.insert("JUSL".to_string(), SurlValue::String("CENT".to_string()));
         obj.insert("SPRE".to_string(), pe_thing("200_1"));
         obj.insert(
             "CRFA".to_string(),
@@ -1606,8 +1603,8 @@ mod tests {
         );
         obj.insert("CFRA".to_string(), pe_thing("300_3"));
         obj.insert("CRCY".to_string(), SurlValue::Number(Number::Int(12)));
-        obj.insert("CACHID".to_string(), SurlValue::Strand(Strand::from("1")));
-        obj.insert(":MYUDA".to_string(), SurlValue::Strand(Strand::from("custom")));
+        obj.insert("CACHID".to_string(), SurlValue::String("1".to_string()));
+        obj.insert(":MYUDA".to_string(), SurlValue::String("custom".to_string()));
         obj.insert("EMPTY".to_string(), SurlValue::None);
 
         let attmap = NamedAttrMap::from(SurlValue::Object(Object::from(obj)));
@@ -1642,8 +1639,8 @@ mod tests {
         assert_eq!(attmap.get_str(":MYUDA"), Some("custom"));
 
         let mut unlisted = BTreeMap::new();
-        unlisted.insert("TYPE".to_string(), SurlValue::Strand(Strand::from("MDBL")));
-        unlisted.insert("DESC".to_string(), SurlValue::Strand(Strand::from("meta")));
+        unlisted.insert("TYPE".to_string(), SurlValue::String("MDBL".to_string()));
+        unlisted.insert("DESC".to_string(), SurlValue::String("meta".to_string()));
         unlisted.insert(
             "DBLIST".to_string(),
             SurlValue::Array(Array::from(vec![pe_thing("7006_1")])),
@@ -1662,12 +1659,12 @@ mod tests {
     #[test]
     fn named_attr_map_from_surl_preserves_mismatched_shapes_decimals_and_high_words() {
         let mut obj = BTreeMap::new();
-        obj.insert("TYPE".to_string(), SurlValue::Strand(Strand::from("BOX")));
-        obj.insert("XLEN".to_string(), SurlValue::Strand(Strand::from("DESP[1]")));
-        obj.insert("POS".to_string(), SurlValue::Strand(Strand::from("POS OF OWNER")));
+        obj.insert("TYPE".to_string(), SurlValue::String("BOX".to_string()));
+        obj.insert("XLEN".to_string(), SurlValue::String("DESP[1]".to_string()));
+        obj.insert("POS".to_string(), SurlValue::String("POS OF OWNER".to_string()));
         obj.insert("BLEN".to_string(), SurlValue::Number(Number::Float(12.5)));
         obj.insert("JNUM".to_string(), SurlValue::Number(Number::Int(4)));
-        obj.insert("JOIP".to_string(), SurlValue::Strand(Strand::from("CENT")));
+        obj.insert("JOIP".to_string(), SurlValue::String("CENT".to_string()));
         obj.insert(
             "XYPS".to_string(),
             SurlValue::Array(Array::from(vec![
@@ -1675,8 +1672,8 @@ mod tests {
                 SurlValue::Number(Number::Int(20)),
             ])),
         );
-        obj.insert("PDAREF".to_string(), SurlValue::Strand(Strand::from("SP1")));
-        obj.insert("RREF".to_string(), SurlValue::Strand(Strand::from("REF1")));
+        obj.insert("PDAREF".to_string(), SurlValue::String("SP1".to_string()));
+        obj.insert("RREF".to_string(), SurlValue::String("REF1".to_string()));
         obj.insert("BDIA".to_string(), SurlValue::Number(Number::Float(50.5)));
         obj.insert("BTYP".to_string(), SurlValue::Number(Number::Int(3)));
         obj.insert(
