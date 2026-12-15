@@ -23,3 +23,24 @@ rustflags = ["-Z", "threads=8"]
 #linker = "x86_64-w64-mingw32-gcc"
 #[target.x86_64-unknown-linux-musl]
 #linker = "rust-lld"
+
+# SurrealDB 4.0.2 评估分支：surrealdb-diskann 0.61.0（surrealdb-core 4.0.2 经 surrealdb-idx 引入，
+# 仅在启用 kv-mem 等内嵌引擎时参与编译）在 nightly-2026-11-13 的默认（新）trait solver 下报
+# "the type `&mut impl Future<...>` is not well-formed"（graph/index.rs:508，2026-12-16 复现）。
+# 只对该 crate 回退旧 solver，其余 crate 编译参数与 2.1 基线一致。
+[unstable]
+profile-rustflags = true
+
+[profile.dev.package.surrealdb-diskann]
+rustflags = ["-Z", "next-solver=no"]
+
+[profile.release.package.surrealdb-diskann]
+rustflags = ["-Z", "next-solver=no"]
+
+# surrealdb-core 4.0.2 同样在新 solver 下失败：exec/vm/host.rs:568/9250 的
+# `Box<async block>: CoerceUnsized<Box<dyn Future + Send>>` 报 E0275 overflow（2026-12-16 复现）。
+[profile.dev.package.surrealdb-core]
+rustflags = ["-Z", "next-solver=no"]
+
+[profile.release.package.surrealdb-core]
+rustflags = ["-Z", "next-solver=no"]
