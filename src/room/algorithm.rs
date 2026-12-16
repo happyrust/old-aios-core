@@ -52,8 +52,12 @@ const ARCH_SITES_SQL: &str =
 pub async fn query_all_room_name_on(
     db: &Surreal<Any>,
 ) -> anyhow::Result<HashMap<String, BTreeSet<RoomInfo>>> {
-    let mut sites_resp = db.query(ARCH_SITES_SQL).await?.check()?;
-    let sites: Vec<RefnoEnum> = sites_resp.take(0)?;
+    let sites: Vec<RefnoEnum> = match db.query(ARCH_SITES_SQL).await?.take(0) {
+        Ok(sites) => sites,
+        // SurrealDB 4.x：库里没有 SITE 表时读它直接报错；2.1 下是空集，即没有房间。
+        Err(e) if crate::rs_surreal::is_missing_table_error(&e) => Vec::new(),
+        Err(e) => return Err(e.into()),
+    };
     if sites.is_empty() {
         return Ok(HashMap::new());
     }

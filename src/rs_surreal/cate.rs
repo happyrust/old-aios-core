@@ -58,15 +58,26 @@ pub async fn build_cate_relate_on(
     db: &Surreal<Any>,
     replace_exist: bool,
 ) -> anyhow::Result<()> {
-    let all_cate_types = noun_tables_from_db_on(db)
-        .await?
+    let noun_tables = noun_tables_from_db_on(db).await?;
+    // SurrealDB 4.x 读 / 删未声明的表直接报 `The table '<x>' does not exist`（2.1 回空集）：
+    // 边表先幂等声明；库里没有 SPCO 时跳过 CATR 那一段（2.1 下那一段本来就是空循环）。
+    let has_spco = noun_tables.iter().any(|table| table == "SPCO");
+    let all_cate_types = noun_tables
         .into_iter()
         .map(|table| format!("'{table}'"))
         .join(",");
-    let mut sql = if replace_exist {
-        "delete cate_relate;".to_string()
+    let mut sql = "DEFINE TABLE IF NOT EXISTS cate_relate SCHEMALESS;\n".to_string();
+    if replace_exist {
+        sql.push_str("delete cate_relate;");
+    }
+    let spco_loop = if has_spco {
+        r#"
+            for $e in (select REFNO, CATR from type::table("SPCO") where CATR != NONE and REFNO != NONE) {
+                let $id = type::record("cate_relate", record::id($e.REFNO));
+                relate ($e.REFNO)->$id->($e.CATR);
+            }"#
     } else {
-        "".to_string()
+        ""
     };
     sql.push_str(&format!(
         r#"
@@ -78,11 +89,7 @@ pub async fn build_cate_relate_on(
                     relate ($e.REFNO)->$id->($e.SPRE);
                 }}
             }};
-
-            for $e in (select REFNO, CATR from type::table("SPCO") where CATR != NONE and REFNO != NONE) {{
-                let $id = type::record("cate_relate", record::id($e.REFNO));
-                relate ($e.REFNO)->$id->($e.CATR);
-            }}
+{spco_loop}
         }}
     "#,
         all_cate_types
@@ -130,7 +137,12 @@ mod tests {
         build_cate_relate_on(&db, true).await.unwrap();
 
         let mut resp = db
-            .query("SELECT <string> in AS in_id, <string> out AS out_id FROM cate_relate ORDER BY in_id ASC;")
+            .query(
+                // 4.x 的 `<string> pe:⟨100_1⟩` 是 "pe:`100_1`"（数字开头的键加反引号），按表名 + 键比对
+                "SELECT string::concat(record::tb(in), ':', record::id(in)) AS in_id, \
+                 string::concat(record::tb(out), ':', record::id(out)) AS out_id \
+                 FROM cate_relate ORDER BY in_id ASC;",
+            )
             .await
             .unwrap()
             .check()

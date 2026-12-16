@@ -701,6 +701,12 @@ DEFINE TABLE IF NOT EXISTS queue_control SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS datacenter_delete SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS datacenter_version SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS udas SCHEMALESS;
+-- SurrealDB 4.x 读未声明的表（表扫描、按 id 取记录、count、ONLY）直接报 `The table '<x>' does not exist`，
+-- 2.1 回空集 / NONE。下面几张由 core 直接读、但只在某些流程里才写入的辅助表一并声明，保持「没数据 = 空」。
+-- PDMS 名词表（SITE、DB、POINSP …）不在这里声明，以免改变 `INFO FOR DB` 的名词表清单；读它们的地方各自容错。
+DEFINE TABLE IF NOT EXISTS cate_relate SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS pdms_major SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS db_file_info SCHEMALESS;
 
 -- 一个元素在 tree_idx 里的键。库里没有这个元素回 NONE。规则与后端建索引时相同：沿 owner 往上，
 -- 走到库里没有的属主就到顶，它不占一段；顶是 WORL 时它也不占一段（WORL 自己的键是 [dbnum]）。

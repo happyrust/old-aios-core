@@ -251,9 +251,12 @@ pub async fn repair_string_db_styp() -> anyhow::Result<usize> {
         )
         .await
         .map_err(|e| anyhow::anyhow!("检查 DB.STYP 类型失败: {e}"))?;
-    let convertible: Vec<CountRow> = response
-        .take(0)
-        .map_err(|e| anyhow::anyhow!("读取 DB.STYP 字符串条数失败: {e}"))?;
+    let convertible: Vec<CountRow> = match response.take(0) {
+        Ok(rows) => rows,
+        // SurrealDB 4.x：库里还没有 DB 表（新库、导入前）时读它直接报错；2.1 下这里是 0 条，同样无需修正。
+        Err(e) if crate::rs_surreal::is_missing_table_error(&e) => return Ok(0),
+        Err(e) => return Err(anyhow::anyhow!("读取 DB.STYP 字符串条数失败: {e}")),
+    };
     let leftover: Vec<serde_json::Value> = response
         .take(1)
         .map_err(|e| anyhow::anyhow!("读取无法转换的 DB.STYP 失败: {e}"))?;

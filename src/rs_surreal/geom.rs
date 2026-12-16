@@ -37,10 +37,11 @@ pub async fn fetch_loops_and_height(refno: RefnoEnum) -> anyhow::Result<(Vec<Vec
     }
     let sql = format!(
         r#"
+        -- 4.x 按 id 读未声明表的记录直接报错（2.1 回 NONE），PAVE / VERT 兜底先判 record::exists
         select value (select value [
-            in.refno.POS[0] ?? type::record("PAVE", record::id(in)).POS[0] ?? type::record("VERT", record::id(in)).POS[0],
-            in.refno.POS[1] ?? type::record("PAVE", record::id(in)).POS[1] ?? type::record("VERT", record::id(in)).POS[1],
-            in.refno.FRAD ?? type::record("PAVE", record::id(in)).FRAD ?? type::record("VERT", record::id(in)).FRAD
+            in.refno.POS[0] ?? (IF record::exists(type::record("PAVE", record::id(in))) {{ type::record("PAVE", record::id(in)).POS[0] }}) ?? (IF record::exists(type::record("VERT", record::id(in))) {{ type::record("VERT", record::id(in)).POS[0] }}),
+            in.refno.POS[1] ?? (IF record::exists(type::record("PAVE", record::id(in))) {{ type::record("PAVE", record::id(in)).POS[1] }}) ?? (IF record::exists(type::record("VERT", record::id(in))) {{ type::record("VERT", record::id(in)).POS[1] }}),
+            in.refno.FRAD ?? (IF record::exists(type::record("PAVE", record::id(in))) {{ type::record("PAVE", record::id(in)).FRAD }}) ?? (IF record::exists(type::record("VERT", record::id(in))) {{ type::record("VERT", record::id(in)).FRAD }})
         ] from <-pe_owner) from
             (select value in from {0}<-pe_owner where in.noun in ["LOOP", "PLOO"]);
         array::complement((select value refno.HEIG from [ (select value in.id from only {0}<-pe_owner where in.noun in ["LOOP", "PLOO"] limit 1), {0}]), [none])[0];

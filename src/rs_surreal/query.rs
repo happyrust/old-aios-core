@@ -891,18 +891,20 @@ pub async fn get_children_named_attmaps(refno: RefnoEnum) -> anyhow::Result<Vec<
 #[cached(name = "GET_CHILDREN_NAMED_ATTMAPS", result = true)]
 async fn get_children_named_attmaps_cached(refno: RefnoEnum) -> anyhow::Result<Vec<NamedAttrMap>> {
     let sql = format!(
+        // SurrealDB 4.x 按 id 读未声明表的记录直接报错（2.1 回 NONE）；项目库不一定有 POINSP / CURVE /
+        // PAVE / VERT 表，兜底取值前先 record::exists（未声明表上回 false），结果与 2.1 一致。
         r#"select value in.refno.*
-            ?? type::record('POINSP', record::id(in)).*
-            ?? type::record('CURVE', record::id(in)).*
-            ?? type::record('PAVE', record::id(in)).*
-            ?? type::record('VERT', record::id(in)).*
+            ?? (IF record::exists(type::record('POINSP', record::id(in))) {{ type::record('POINSP', record::id(in)).* }})
+            ?? (IF record::exists(type::record('CURVE', record::id(in))) {{ type::record('CURVE', record::id(in)).* }})
+            ?? (IF record::exists(type::record('PAVE', record::id(in))) {{ type::record('PAVE', record::id(in)).* }})
+            ?? (IF record::exists(type::record('VERT', record::id(in))) {{ type::record('VERT', record::id(in)).* }})
             from {}<-pe_owner
             where (in.id != none and !in.deleted)
                or (in.id = none and (
-                    type::record('POINSP', record::id(in)).id != none
-                 or type::record('CURVE', record::id(in)).id != none
-                 or type::record('PAVE', record::id(in)).id != none
-                 or type::record('VERT', record::id(in)).id != none
+                    record::exists(type::record('POINSP', record::id(in)))
+                 or record::exists(type::record('CURVE', record::id(in)))
+                 or record::exists(type::record('PAVE', record::id(in)))
+                 or record::exists(type::record('VERT', record::id(in)))
                ))"#,
         refno.to_pe_key()
     );
