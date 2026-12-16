@@ -7,8 +7,8 @@ DEFINE FUNCTION fn::gps_tee($refnos: array<record>) {
         fn::pe_to_refno(id) as id,
         fn::code(id) as code, // 编码
         refno.TYPE as type, // 部件
-        array::join([math::fixed(refno.SPRE.refno.CATR.refno.PARA[6]?:0, 3),
-            math::fixed(refno.SPRE.refno.CATR.refno.PARA[7]?:0, 3)],';') as radius // 外径
+        array::join(array::map([math::fixed(refno.SPRE.refno.CATR.refno.PARA[6]?:0, 3),
+            math::fixed(refno.SPRE.refno.CATR.refno.PARA[7]?:0, 3)], |$x| fn::plain_float($x)),';') as radius // 外径
     from $refnos;
 };
 
