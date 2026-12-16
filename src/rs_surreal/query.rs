@@ -34,12 +34,28 @@ use serde_with::serde_as;
 use std::collections::{BTreeMap, HashMap};
 use surrealdb::Surreal;
 use surrealdb::engine::any::Any;
-use surrealdb::sql::{Datetime, Value};
+use surrealdb::types::{Datetime, Object, SurrealValue, Value};
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct KV<K, V> {
     k: K,
     v: V,
+}
+
+impl<K, V> SurrealValue for KV<K, V>
+where
+    K: Serialize + serde::de::DeserializeOwned + 'static,
+    V: Serialize + serde::de::DeserializeOwned + 'static,
+{
+    fn kind_of() -> surrealdb::types::Kind {
+        surrealdb::types::Kind::Any
+    }
+    fn into_value(self) -> Value {
+        surrealdb::types::SerdeWrapper(self).into_value()
+    }
+    fn from_value(value: Value) -> surrealdb::Result<Self> {
+        surrealdb::types::SerdeWrapper::<Self>::from_value(value).map(|w| w.0)
+    }
 }
 
 ///通过surql查询pe数据。
@@ -246,8 +262,7 @@ pub async fn get_ancestor_attmaps_on(
         refno.to_pe_key()
     );
     let mut response = db.query(sql).await?;
-    let o: surrealdb::Value = response.take(0)?;
-    let os: Vec<SurlValue> = o.into_inner().try_into().unwrap();
+    let os: Vec<SurlValue> = response.take(0)?;
     let named_attmaps: Vec<NamedAttrMap> = os.into_iter().map(|x| x.into()).collect();
     Ok(named_attmaps)
 }
@@ -308,7 +323,7 @@ pub async fn get_type_names(
 
 pub async fn get_owner_type_name(refno: RefU64) -> anyhow::Result<String> {
     let sql = format!(
-        "return (select value owner.noun from only (type::thing('pe', {})));",
+        "return (select value owner.noun from only (type::record('pe', {})));",
         refno.to_pe_key()
     );
     let mut response = super::staging::data_db().query(sql).await?;
@@ -371,6 +386,7 @@ pub struct RefnoDatetime {
     pub refno: RefnoEnum,
     pub dt: Datetime,
 }
+crate::impl_surreal_value_via_serde!(RefnoDatetime);
 
 ///获取上一个版本的参考号
 pub async fn query_prev_dt_refno(refno_enum: RefnoEnum) -> anyhow::Result<Option<RefnoDatetime>> {
@@ -646,7 +662,7 @@ pub async fn get_named_attmap_on(
 ) -> anyhow::Result<NamedAttrMap> {
     let sql = format!(r#"(select * from {}.refno)[0];"#, refno.to_pe_key());
     let mut response = db.query(sql).await?;
-    let o: Value = response.take::<surrealdb::Value>(0)?.into_inner();
+    let o: Value = response.take(0)?;
     if matches!(o, Value::None) {
         return Err(anyhow!("staging read miss: named attributes for {refno}"));
     }
@@ -658,8 +674,8 @@ pub async fn get_named_attmap_on(
 async fn get_named_attmap_cached(refno: RefnoEnum) -> anyhow::Result<NamedAttrMap> {
     let sql = format!(r#"(select * from {}.refno)[0];"#, refno.to_pe_key());
     let mut response = SUL_DB.query(sql).await?;
-    let o: surrealdb::Value = response.take(0)?;
-    Ok(o.into_inner().into())
+    let o: SurlValue = response.take(0)?;
+    Ok(o.into())
 }
 
 /// Query an implicit element whose common `pe` row is absent.
@@ -674,13 +690,13 @@ pub async fn get_implicit_named_attmap(
         return get_implicit_named_attmap_on(ctx.db(), refno, noun).await;
     }
     let sql = format!(
-        "SELECT * FROM ONLY type::thing('{}', record::id({})) LIMIT 1;",
+        "SELECT * FROM ONLY type::record('{}', record::id({})) LIMIT 1;",
         noun,
         refno.to_pe_key()
     );
     let mut response = SUL_DB.query(sql).await?;
-    let o: surrealdb::Value = response.take(0)?;
-    Ok(o.into_inner().into())
+    let o: SurlValue = response.take(0)?;
+    Ok(o.into())
 }
 
 pub async fn get_implicit_named_attmap_on(
@@ -689,12 +705,12 @@ pub async fn get_implicit_named_attmap_on(
     noun: &str,
 ) -> anyhow::Result<NamedAttrMap> {
     let sql = format!(
-        "SELECT * FROM ONLY type::thing('{}', record::id({})) LIMIT 1;",
+        "SELECT * FROM ONLY type::record('{}', record::id({})) LIMIT 1;",
         noun,
         refno.to_pe_key()
     );
     let mut response = db.query(sql).await?;
-    let o: Value = response.take::<surrealdb::Value>(0)?.into_inner();
+    let o: Value = response.take(0)?;
     if matches!(o, Value::None) {
         return Err(anyhow!(
             "staging read miss: implicit {noun} attributes for {refno}"
@@ -775,37 +791,48 @@ pub(crate) async fn get_named_attmap_with_uda_on(
     );
     let mut response = db.query(sql).await?;
     //获得uda的 map
-    let o: surrealdb::Value = response.take(0)?;
-    let mut named_attmap: NamedAttrMap = o.into_inner().into();
-    let o: surrealdb::Value = response.take(1)?;
-    let array: Vec<SurlValue> = o.into_inner().try_into().unwrap();
-    let uda_kvs: Vec<surrealdb::sql::Object> =
-        array.into_iter().map(|x| x.try_into().unwrap()).collect();
+    let o: SurlValue = response.take(0)?;
+    let mut named_attmap: NamedAttrMap = o.into();
+    let uda_kvs: Vec<Object> = response.take(1)?;
     for map in uda_kvs {
-        let uname: String = map.get("u").unwrap().clone().try_into().unwrap();
-        let utype: String = map.get("t").unwrap().clone().try_into().unwrap();
+        let uname: String = map
+            .get("u")
+            .cloned()
+            .unwrap_or_default()
+            .into_t()
+            .unwrap_or_default();
+        let utype: String = map
+            .get("t")
+            .cloned()
+            .unwrap_or_default()
+            .into_t()
+            .unwrap_or_default();
         if uname.as_str() == ":NONE" || uname.as_str() == ":unset" || uname.is_empty() {
             continue;
         }
-        //需要加入一个转换函数，将v转换成对应的类型
-        let mut v = map.get("v").unwrap().clone();
+        let v = map.get("v").cloned().unwrap_or_default();
         let att_value = NamedAttrValue::from((utype.as_str(), v));
         named_attmap.insert(uname, att_value);
     }
-    let o: surrealdb::Value = response.take(2)?;
-    let array: Vec<SurlValue> = o.into_inner().try_into().unwrap();
-    let overwrite_kvs: Vec<surrealdb::sql::Object> =
-        array.into_iter().map(|x| x.try_into().unwrap()).collect();
+    let overwrite_kvs: Vec<Object> = response.take(2)?;
     for map in overwrite_kvs {
-        let uname: String = map.get("u").unwrap().clone().try_into().unwrap();
-        let utype: String = map.get("t").unwrap().clone().try_into().unwrap();
+        let uname: String = map
+            .get("u")
+            .cloned()
+            .unwrap_or_default()
+            .into_t()
+            .unwrap_or_default();
+        let utype: String = map
+            .get("t")
+            .cloned()
+            .unwrap_or_default()
+            .into_t()
+            .unwrap_or_default();
         if uname.as_str() == ":NONE" || uname.as_str() == ":unset" || uname.is_empty() {
             continue;
         }
-        //需要加入一个转换函数，将v转换成对应的类型
-        let mut v = map.get("v").unwrap().clone();
+        let v = map.get("v").cloned().unwrap_or_default();
         let att_value = NamedAttrValue::from((utype.as_str(), v));
-        // dbg!(&att_value);
         named_attmap.insert(uname, att_value);
     }
     Ok(named_attmap)
@@ -848,8 +875,8 @@ pub async fn get_cat_attmap(refno: RefnoEnum) -> anyhow::Result<NamedAttrMap> {
     // println!("sql is {}", &sql);
     let mut response = SUL_DB.query(&sql).await?;
     // dbg!(&response);
-    let o: surrealdb::Value = response.take(0)?;
-    let named_attmap: NamedAttrMap = o.into_inner().into();
+    let o: SurlValue = response.take(0)?;
+    let named_attmap: NamedAttrMap = o.into();
     Ok(named_attmap)
 }
 
@@ -864,26 +891,26 @@ pub async fn get_children_named_attmaps(refno: RefnoEnum) -> anyhow::Result<Vec<
 #[cached(name = "GET_CHILDREN_NAMED_ATTMAPS", result = true)]
 async fn get_children_named_attmaps_cached(refno: RefnoEnum) -> anyhow::Result<Vec<NamedAttrMap>> {
     let sql = format!(
+        // SurrealDB 4.x 按 id 读未声明表的记录直接报错（2.1 回 NONE）；项目库不一定有 POINSP / CURVE /
+        // PAVE / VERT 表，兜底取值前先 record::exists（未声明表上回 false），结果与 2.1 一致。
         r#"select value in.refno.*
-            ?? type::thing('POINSP', record::id(in)).*
-            ?? type::thing('CURVE', record::id(in)).*
-            ?? type::thing('PAVE', record::id(in)).*
-            ?? type::thing('VERT', record::id(in)).*
+            ?? (IF record::exists(type::record('POINSP', record::id(in))) {{ type::record('POINSP', record::id(in)).* }})
+            ?? (IF record::exists(type::record('CURVE', record::id(in))) {{ type::record('CURVE', record::id(in)).* }})
+            ?? (IF record::exists(type::record('PAVE', record::id(in))) {{ type::record('PAVE', record::id(in)).* }})
+            ?? (IF record::exists(type::record('VERT', record::id(in))) {{ type::record('VERT', record::id(in)).* }})
             from {}<-pe_owner
             where (in.id != none and !in.deleted)
                or (in.id = none and (
-                    type::thing('POINSP', record::id(in)).id != none
-                 or type::thing('CURVE', record::id(in)).id != none
-                 or type::thing('PAVE', record::id(in)).id != none
-                 or type::thing('VERT', record::id(in)).id != none
+                    record::exists(type::record('POINSP', record::id(in)))
+                 or record::exists(type::record('CURVE', record::id(in)))
+                 or record::exists(type::record('PAVE', record::id(in)))
+                 or record::exists(type::record('VERT', record::id(in)))
                ))"#,
         refno.to_pe_key()
     );
     // println!("get_children_named_attmaps sql is {}", &sql);
     let mut response = SUL_DB.query(sql).await?;
-    let o: surrealdb::Value = response.take(0)?;
-    // dbg!(&o);
-    let os: Vec<SurlValue> = o.into_inner().try_into().unwrap();
+    let os: Vec<SurlValue> = response.take(0)?;
     // dbg!(&os);
     let named_attmaps: Vec<NamedAttrMap> = os.into_iter().map(|x| x.into()).collect();
     Ok(named_attmaps)
@@ -903,7 +930,7 @@ pub async fn get_children_pes(refno: RefnoEnum) -> anyhow::Result<Vec<SPdmsEleme
 async fn get_children_pes_cached(refno: RefnoEnum) -> anyhow::Result<Vec<SPdmsElement>> {
     let sql = format!(
         r#"
-            select value in.* from {}<-pe_owner where record::exists(in.id) and !in.deleted
+            select value in.* from {}<-pe_owner where record::exists(in) and !in.deleted
         "#,
         refno.to_pe_key()
     );
@@ -918,7 +945,7 @@ pub async fn get_all_children_refnos(
 ) -> anyhow::Result<Vec<RefnoEnum>> {
     let pe_keys = refnos.into_iter().map(|x| x.to_pe_key()).join(",");
     let sql = format!(
-        "array::flatten(select value in from [{pe_keys}]<-pe_owner where record::exists(in.id) and !in.deleted)"
+        "array::flatten(select value in from [{pe_keys}]<-pe_owner where record::exists(in) and !in.deleted)"
     );
     let mut response = SUL_DB.query(sql).await?;
     let refnos: Vec<RefnoEnum> = response.take(0)?;
@@ -933,32 +960,31 @@ pub async fn query_filter_children(
     if let Some(ctx) = super::direct::active_direct_reads() {
         return ctx.provider().query_filter_children(refno, types).await;
     }
-    let nouns_str = types
-        .iter()
-        .map(|s| format!("'{s}'"))
-        .collect::<Vec<_>>()
-        .join(",");
+    query_filter_children_on(&SUL_DB, refno, types).await
+}
+
+pub(super) async fn query_filter_children_on(
+    db: &Surreal<Any>,
+    refno: RefnoEnum,
+    types: &[&str],
+) -> anyhow::Result<Vec<RefnoEnum>> {
+    let parent = refno.to_pe_key();
+    // 隐式子件只写名词表。4.x 中对未声明名词表解引用或向 record::exists 传 NONE 都会中止整个查询。
     let sql = if types.is_empty() {
-        format!(
-            r#"select value in from {}<-pe_owner where record::exists(in.id) and !in.deleted"#,
-            refno.to_pe_key()
-        )
+        format!("SELECT VALUE in FROM {parent}<-pe_owner WHERE record::exists(in) AND !in.deleted")
     } else {
-        let implicit_types = types
-            .iter()
-            .map(|noun| format!("type::thing('{noun}', record::id(in)).id != none"))
-            .join(" or ");
+        let implicit = (0..types.len())
+            .map(|i| format!("record::exists(type::record($nouns[{i}], record::id(in)))"))
+            .join(" OR ");
         format!(
-            r#"select value in from {}<-pe_owner
-                where (in.noun in [{nouns_str}] and record::exists(in.id) and !in.deleted)
-                   or (in.noun = none and ({implicit_types}))"#,
-            refno.to_pe_key()
+            "SELECT VALUE in FROM {parent}<-pe_owner
+             WHERE (in.noun IN $nouns AND record::exists(in) AND !in.deleted)
+                OR (in.noun = NONE AND ({implicit}))"
         )
     };
-    // println!("query_filter_children: {}", &sql);
-    let mut response = SUL_DB.query(sql).await?;
-    let pes: Vec<RefnoEnum> = response.take(0)?;
-    Ok(pes)
+    let nouns = types.iter().map(|noun| noun.to_string()).collect::<Vec<_>>();
+    let mut response = db.query(sql).bind(("nouns", nouns)).await?.check()?;
+    Ok(response.take(0)?)
 }
 
 ///传入一个负数的参考号数组，返回一个数组，包含所有子孙的参考号
@@ -979,36 +1005,42 @@ pub async fn query_filter_children_atts(
         .join(",");
     let sql = if types.is_empty() {
         format!(
-            r#"select value in.refno.* from {}<-pe_owner where record::exists(in.id) and !in.deleted"#,
+            r#"select value in.refno.* from {}<-pe_owner where record::exists(in) and !in.deleted"#,
             refno.to_pe_key()
         )
     } else {
         format!(
-            r#"select value in.refno.* from {}<-pe_owner where in.noun in [{nouns_str}] and record::exists(in.id) and !in.deleted"#,
+            r#"select value in.refno.* from {}<-pe_owner where in.noun in [{nouns_str}] and record::exists(in) and !in.deleted"#,
             refno.to_pe_key()
         )
     };
     let mut response = SUL_DB.query(sql).await?;
-    let value: surrealdb::Value = response.take(0)?;
-    let atts: Vec<surrealdb::sql::Value> = value.into_inner().try_into().unwrap();
+    let atts: Vec<Value> = response.take(0)?;
     Ok(atts.into_iter().map(|x| x.into()).collect())
 }
 
 ///传入一个负数的参考号数组，返回一个数组，包含所有子孙的EleTreeNode
 // #[cached(result = true)]
 pub async fn get_children_ele_nodes(refno: RefnoEnum) -> anyhow::Result<Vec<EleTreeNode>> {
+    get_children_ele_nodes_on(&SUL_DB, refno).await
+}
+
+pub(super) async fn get_children_ele_nodes_on(
+    db: &Surreal<Any>,
+    refno: RefnoEnum,
+) -> anyhow::Result<Vec<EleTreeNode>> {
     let sql = format!(
         r#"
-        select in.refno as refno, in.noun as noun, in.name as name, in.owner as owner, record::id(in->pe_owner.id[0])[1] as order,
+        select in.refno as refno, in.noun as noun, in.name as name, in.owner as owner, record::id(id)[1] as order,
                 in.op?:0 as op,
-                array::len((select value refnos from only type::thing("his_pe", record::id(in.refno)))?:[]) as mod_cnt,
+                array::len((select value refnos from only type::record("his_pe", record::id(in.refno)))?:[]) as mod_cnt,
                 array::len(in<-pe_owner) as children_count,
                 in.status_code as status_code
-            from {}<-pe_owner where in.id!=none and record::exists(in.id) and !in.deleted
+            from {}<-pe_owner where record::exists(in) and !in.deleted
         "#,
         refno.to_pe_key()
     );
-    let mut response = SUL_DB.query(sql).await?;
+    let mut response = db.query(sql).await?.check()?;
     let mut nodes: Vec<EleTreeNode> = response.take(0)?;
     //检查名称，如果没有给名字的，需要给上默认值, todo 后续如果是删除了又增加，名称后面的数字可能会继续增加
     let mut hashmap: HashMap<&str, i32> = HashMap::new();
@@ -1096,7 +1128,7 @@ async fn get_children_refnos_cached(refno: RefnoEnum) -> anyhow::Result<Vec<Refn
 async fn get_children_refnos_uncached(refno: RefnoEnum) -> anyhow::Result<Vec<RefnoEnum>> {
     let sql = if refno.is_latest() {
         format!(
-            r#"select value in from {}<-pe_owner  where in.id!=none and record::exists(in.id) and !in.deleted"#,
+            r#"select value in from {}<-pe_owner  where record::exists(in) and !in.deleted"#,
             refno.to_pe_key()
         )
     } else {
@@ -1104,7 +1136,7 @@ async fn get_children_refnos_uncached(refno: RefnoEnum) -> anyhow::Result<Vec<Re
             r#" 
                 let $dt=<datetime>fn::ses_date({0}); 
                 select value fn::find_pe_by_datetime(in, $dt) from fn::newest_pe({0})<-pe_owner 
-                    where in.id!=none and record::exists(in.id) and (!in.deleted or <datetime>fn::ses_date(in.id)>$dt)
+                    where record::exists(in) and (!in.deleted or <datetime>fn::ses_date(in.id)>$dt)
             "#,
             refno.to_pe_key(),
         )
@@ -1156,8 +1188,8 @@ pub async fn query_group_by_cata_hash(
         let sql = format!(
             r#"
             let $a = array::flatten(select value array::flatten([id, <-pe_owner.in]) from [{}])[? noun!=NONE && !deleted];
-            select [cata_hash, type::thing('inst_info', cata_hash).id!=none,
-                    type::thing('inst_info', cata_hash).ptset] as k,
+            select [cata_hash, type::record('inst_info', cata_hash).id!=none,
+                    type::record('inst_info', cata_hash).ptset] as k,
                  array::group(id) as v
             from $a where noun not in ["BRAN", "HANG"]  group by k;
         "#,
@@ -1288,11 +1320,12 @@ async fn query_group_by_cata_hash_direct(
 }
 
 /// [`query_group_by_cata_hash_direct`] 的产物半边行。
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct InstInfoProbe {
     cata_hash: String,
     ptset: Option<BTreeMap<String, CateAxisParam>>,
 }
+crate::impl_surreal_value_via_serde!(InstInfoProbe);
 
 #[serde_as]
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -1302,6 +1335,7 @@ pub struct PdmsSpreName {
     pub foreign_refno: Option<String>,
     pub name: Option<String>,
 }
+crate::impl_surreal_value_via_serde!(PdmsSpreName);
 
 /// 查询多个参考号外键对应的name，暂时只支持SPRE这种一层外键的
 pub async fn query_foreign_refnos(
@@ -1351,9 +1385,8 @@ pub async fn query_single_by_paths(
     #[cfg(feature = "debug_model")]
     println!("query_single_by_paths Sql is {}", sql);
     let mut response = SUL_DB.query(sql).await?;
-    let r: surrealdb::Value = response.take(0)?;
-    // dbg!(&r);
-    let mut map: NamedAttrMap = r.into_inner().into();
+    let r: SurlValue = response.take(0)?;
+    let mut map: NamedAttrMap = r.into();
     // dbg!(&map);
     //只保留 fileds 里的数据
     if !fields.is_empty() {
@@ -1610,8 +1643,8 @@ pub async fn query_his_dates(
     );
     // println!("query_his_dates sql: {}", &sql);
     let mut response = SUL_DB.query(&sql).await?;
-    let r: Vec<KV<RefnoEnum, surrealdb::sql::Datetime>> = response.take(0)?;
-    Ok(r.into_iter().map(|kv| (kv.k, kv.v.naive_local())).collect())
+    let r: Vec<KV<RefnoEnum, surrealdb::types::Datetime>> = response.take(0)?;
+    Ok(r.into_iter().map(|kv| (kv.k, kv.v.into_inner().naive_local())).collect())
 }
 
 /// 查询最新的参考号, 需要限制日期

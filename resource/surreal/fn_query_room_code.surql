@@ -16,7 +16,7 @@ DEFINE FUNCTION fn::single_room_code($pe:record) {
     if $panel == NONE {
         return none;
     };
-    let $anchor = select * from only type::thing('room_panel_anchor', record::id($panel));
+    let $anchor = select * from only type::record('room_panel_anchor', record::id($panel));
     let $anchor_code = if $anchor == NONE { none } else { $anchor.room_code };
     // 注意：`$panel.owner` 取到的是**记录 id**（`pe:…`），不是记录本身；
     // 记录 id 上取 `.noun` / `.name` 会回 NONE（mem 引擎实测，会拼出 "NONE-R144"）。
@@ -25,7 +25,7 @@ DEFINE FUNCTION fn::single_room_code($pe:record) {
     if $owner_id == NONE {
         return $anchor_code;
     };
-    let $owner = select * from only type::thing('pe', record::id($owner_id));
+    let $owner = select * from only type::record('pe', record::id($owner_id));
     if $owner == NONE {
         return $anchor_code;
     };
@@ -63,7 +63,7 @@ DEFINE FUNCTION fn::single_room_code($pe:record) {
     if $code == none {
         return none;
     };
-    return string::concat($prefix, '-', $code);
+    return string::concat(fn::plain_float($prefix), '-', fn::plain_float($code));
 };
 
 remove function if exists fn::room_vote_codes;
@@ -78,8 +78,8 @@ remove function if exists fn::room_vote_codes;
 // `$edge.in` 只在判过非空之后取：在 NONE 上取字段会让整条语句报错（mem 引擎实测）。
 DEFINE FUNCTION fn::room_vote_codes($members: array) {
     let $edges = array::filter(
-        array::map($members, |$m| {
-            let $id = type::thing('pe', record::id($m));
+        array::map(array::filter($members, |$m| type::is_record($m)), |$m| {
+            let $id = type::record('pe', record::id($m));
             let $edge = fn::room_relate_of($id);
             return if $edge == NONE { NONE } else {
                 {
@@ -96,12 +96,12 @@ DEFINE FUNCTION fn::room_vote_codes($members: array) {
     if array::len($edges) == 0 {
         return [];
     };
-    let $groups = (select panel, room_num, array::first(member) as member, count() as n,
+    let $groups = (select panel, room_num, array::first(array::group(member)) as member, count() as n,
         math::sum(inside) as inside, math::sum(dist) as dist
         from $edges group by panel, room_num);
     let $coded = array::filter(
         array::map($groups, |$g| {
-            code: fn::single_room_code(type::thing('pe', record::id($g.member))),
+            code: fn::single_room_code(type::record('pe', record::id($g.member))),
             n: $g.n,
             inside: $g.inside,
             dist: $g.dist
@@ -127,14 +127,14 @@ DEFINE FUNCTION fn::room_code($pe:record) {
     // 直接把整行对象传给 `fn::single_room_code` 会让它内部的 `record::id($pe)` 以
     // 「Expected a record but found { id: pe:…, … }」报错（2026-10-29 mem 引擎实测）。
     let $noun = $pe.noun;
-    let $pe_id = type::thing('pe', record::id($pe));
+    let $pe_id = type::record('pe', record::id($pe));
     // 优先使用接口保存到 room_data 表中的房间编码。
     // room_data 与 pe 使用相同的 refno 作为记录主键，例如：
     // pe:24383_67869 -> room_data:24383_67869。
     // 记录不存在时 type::thing 回 NONE，直接 `$saved_room_data.type` 会在 NONE 上取字段
     // 并以「Expected a record but found NONE」整条报错（2026-10-29 mem 引擎实测），
     // 所以先取记录本身再判空。
-    let $room_data_id = type::thing('room_data', record::id($pe_id));
+    let $room_data_id = type::record('room_data', record::id($pe_id));
     let $saved_room_data = select * from only $room_data_id;
     let $saved_type = if $saved_room_data == NONE { NONE } else { $saved_room_data.type };
     let $saved_code = if $saved_room_data == NONE { NONE } else { $saved_room_data.room };
@@ -143,8 +143,8 @@ DEFINE FUNCTION fn::room_code($pe:record) {
     // BRAN 返回其所有直接子节点保存的房间编码。
     if $query_type == 'BRAN' {
         let $child_room_codes = array::distinct(array::complement(
-            (select value type::thing('room_data', record::id(id)).room
-                from array::flatten($pe_id<-pe_owner.in.id)),
+            (select value type::record('room_data', record::id(id)).room
+                from array::filter(array::flatten($pe_id<-pe_owner.in.id), |$v| type::is_record($v))),
             [NONE, '']
         ));
         if array::len($child_room_codes) > 0 {
@@ -172,7 +172,7 @@ DEFINE FUNCTION fn::room_code($pe:record) {
     };
     // BRAN 回整张名次表，首个是得票最多的房间。
     if $noun == 'BRAN' {
-        return fn::room_vote_codes(array::flatten($pe_id<-pe_owner.in.id));
+        return fn::room_vote_codes(array::filter(array::flatten($pe_id<-pe_owner.in.id), |$v| type::is_record($v)));
     };
     if $noun == 'SUPPO' || $noun == 'ZONE' {
         let $codes = fn::room_vote_codes(fn::subtree_depth($pe_id, 3, 3));
@@ -184,7 +184,7 @@ DEFINE FUNCTION fn::room_code($pe:record) {
     // 其余构件（PANE / TUBI / 普通板件）看自己。
     // 再次收敛：`$pe_id` 被读过字段后会退化成整行对象，直接传给 `single_room_code`
     // 会以「Expected a record but found { … }」报错（mem 引擎实测）。
-    let $self_code = fn::single_room_code(type::thing('pe', record::id($pe_id)));
+    let $self_code = fn::single_room_code(type::record('pe', record::id($pe_id)));
     if $self_code == NONE || $self_code == '' {
         return none;
     };
@@ -200,10 +200,10 @@ define function fn::get_room_code_from_name($pe:record) {
     if $room == NONE || !string::matches($room,"^[A-Z][0-9]{3}$") { return NONE; };
     return $room;
     // 找到对应的frmw
-    let $frmw = (select value NAME from FRMW where NAME != NONE && string::ends_with(NAME,string::concat('-R-',$room)))[0];
+    let $frmw = (select value NAME from FRMW where NAME != NONE && string::ends_with(NAME,string::concat('-R-',fn::plain_float($room))))[0];
     if $frmw == NONE { return NONE; };
     let $frmw_split = string::split($frmw,'-');
     // 直接用数组索引，方便判断是否是房间，不是房间就是NONE
-    let $room_code = string::concat(string::slice($frmw_split[0]?:'/',1),'-',$frmw_split[4]?:'');
+    let $room_code = string::concat(string::slice($frmw_split[0]?:'/',1),'-',fn::plain_float($frmw_split[4]?:''));
     return if $room_code == '-' { return NONE; } else { return $room_code; };
 };

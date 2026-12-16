@@ -20,7 +20,7 @@ remove function fn::pe_ptset_of;
 //
 // 读点集不做版本判断：版本只在进程启动时全局核对一次；没有行时返回 NONE。
 define function fn::pe_ptset_of($pe:record) {
-    return (select value ptset from only type::thing('pe_ptset', record::id($pe)));
+    return (select value ptset from only type::record('pe_ptset', record::id($pe)));
 };
 
 remove function fn::bran_tubi_len;
@@ -42,8 +42,8 @@ define function fn::elbo_len($pe:record) {
         return 0.0;
     } else {
         let $ptset = fn::pe_ptset_of($pe);
-        let $arri = $ptset[<string> $pe.refno.ARRI];
-        let $leav = $ptset[<string> $pe.refno.LEAV];
+        let $arri = $ptset[<string> fn::plain_float($pe.refno.ARRI)];
+        let $leav = $ptset[<string> fn::plain_float($pe.refno.LEAV)];
         return if $arri.pt == none || $leav.pt == none {
             return 0.0;
         } else {
@@ -70,8 +70,8 @@ define function fn::tee_len($pe:record) {
         0
     } else {
         let $ptset = fn::pe_ptset_of($pe);
-        let $arri_pt = if $pe.refno.ARRI == none { none } else { $ptset[<string> $pe.refno.ARRI].pt };
-        let $leav_pt = if $pe.refno.LEAV == none { none } else { $ptset[<string> $pe.refno.LEAV].pt };
+        let $arri_pt = if $pe.refno.ARRI == none { none } else { $ptset[<string> fn::plain_float($pe.refno.ARRI)].pt };
+        let $leav_pt = if $pe.refno.LEAV == none { none } else { $ptset[<string> fn::plain_float($pe.refno.LEAV)].pt };
         let $a = $ptset['1'].pt ?? $arri_pt;
         let $b = $ptset['2'].pt ?? $leav_pt;
         let $p3 = $ptset['3'].pt;
@@ -108,8 +108,8 @@ define function fn::bran_comp_len($pe:record) {
        return 0.0;
    } else {
        let $ptset = fn::pe_ptset_of($pe);
-       let $l = <string> $pe.refno.LEAV;
-       let $a = <string> $pe.refno.ARRI;
+       let $l = <string> fn::plain_float($pe.refno.LEAV);
+       let $a = <string> fn::plain_float($pe.refno.ARRI);
        let $start_pt = $ptset[$l].pt;
        let $end_pt = $ptset[$a].pt;
        return if $start_pt == none || $end_pt == none {

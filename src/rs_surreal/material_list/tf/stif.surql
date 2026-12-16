@@ -183,7 +183,7 @@ DEFINE FUNCTION fn::cal_stif_wei_str($pe: record) {
 
 
 DEFINE FUNCTION fn::cal_stif_sctn_STIF($pe: record) {
-    return string::concat('L', fn::hvac_fl_width($pe), 'X', fn::hvac_fl_width2($pe), 'X', fn::hvac_fl_width3($pe) );
+    return string::concat('L', fn::plain_float(fn::hvac_fl_width($pe)), 'X', fn::plain_float(fn::hvac_fl_width2($pe)), 'X', fn::plain_float(fn::hvac_fl_width3($pe)) );
 };
 
 DEFINE FUNCTION fn::cal_stif_len_STIF($pe: record) {

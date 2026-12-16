@@ -124,7 +124,7 @@ DEFINE FUNCTION fn::bend_gask_length_next($pe:record) {
 
 remove function fn::bend_gask_length;
 DEFINE FUNCTION fn::bend_gask_length($pe:record) {
-    return string::replace(string::concat(array::first(fn::bend_gask_length_pre($pe)).size,',',array::first(fn::bend_gask_length_next($pe)).size),'f','');
+    return string::replace(string::concat(fn::plain_float(array::first(fn::bend_gask_length_pre($pe)).size),',',fn::plain_float(array::first(fn::bend_gask_length_next($pe)).size)),'f','');
 };
 
 

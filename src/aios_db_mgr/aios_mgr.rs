@@ -27,15 +27,17 @@ pub async fn init_surreal_with_signin(db_option: &DbOption) -> anyhow::Result<()
         .connect(db_option.get_version_db_conn_str())
         .with_capacity(1000)
         .await?;
+    // SurrealDB 4.x：先以 Root 登录再 use。登录前（匿名）的 use 不会隐式创建 NS/DB，
+    // 全新实例上后续查询会报 NsNotFound；登录后 use 才与 2.1 的隐式建库一致。
+    SUL_DB
+        .signin(Root {
+            username: db_option.v_user.clone(),
+            password: db_option.v_password.clone(),
+        })
+        .await?;
     SUL_DB
         .use_ns(&db_option.surreal_ns)
         .use_db(&db_option.project_name)
-        .await?;
-    SUL_DB
-        .signin(Root {
-            username: &db_option.v_user,
-            password: &db_option.v_password,
-        })
         .await?;
     Ok(())
 }
@@ -170,8 +172,8 @@ impl PdmsDataInterface for AiosDBMgr {
     async fn get_spre_attr(&self, refno: RefU64) -> anyhow::Result<Option<NamedAttrMap>> {
         let sql = format!("(select * from {}.refno.SPRE.refno)[0]", refno.to_pe_key());
         let mut response = SUL_DB.query(sql).await?;
-        let o: surrealdb::Value = response.take(0)?;
-        let named_attmap: NamedAttrMap = o.into_inner().into();
+        let o: SurlValue = response.take(0)?;
+        let named_attmap: NamedAttrMap = o.into();
         if named_attmap.map.is_empty() {
             return Ok(None);
         };
@@ -184,8 +186,8 @@ impl PdmsDataInterface for AiosDBMgr {
             refno.to_pe_key()
         );
         let mut response = SUL_DB.query(sql).await?;
-        let o: surrealdb::Value = response.take(0)?;
-        let named_attmap: NamedAttrMap = o.into_inner().into();
+        let o: SurlValue = response.take(0)?;
+        let named_attmap: NamedAttrMap = o.into();
         if named_attmap.map.is_empty() {
             return Ok(None);
         };
@@ -203,8 +205,8 @@ impl PdmsDataInterface for AiosDBMgr {
             foreign_type
         );
         let mut response = SUL_DB.query(sql).await?;
-        let o: surrealdb::Value = response.take(0)?;
-        let named_attmap: NamedAttrMap = o.into_inner().into();
+        let o: SurlValue = response.take(0)?;
+        let named_attmap: NamedAttrMap = o.into();
         if named_attmap.map.is_empty() {
             return Ok(None);
         };

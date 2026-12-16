@@ -191,7 +191,8 @@ pub async fn get_spline_pts(refno: RefnoEnum) -> anyhow::Result<Vec<DVec3>> {
 pub async fn get_spline_pts_on(db: &Surreal<Any>, refno: RefnoEnum) -> anyhow::Result<Vec<DVec3>> {
     let mut response = db.query(
         format!("select value (select in.refno.POS as pos, order_num from <-pe_owner[where in.noun='SPINE'].in<-pe_owner order by order_num).pos from only {}", refno.to_pe_key())).await?;
-    let pts: Vec<DVec3> = response.take(0)?;
+    use crate::rs_surreal::IndexedResultsSerdeExt;
+    let pts: Vec<DVec3> = response.take_serde(0)?;
     Ok(pts)
 }
 

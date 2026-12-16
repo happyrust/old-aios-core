@@ -8,7 +8,7 @@ async fn test_repair_string_db_styp_stores_integers() {
     assert_eq!(updated, 0, "连上库之后不应再剩数字字符串形式的 STYP");
 
     let mut response = crate::SUL_DB
-        .query("SELECT count() AS n FROM DB WHERE type::is::string(STYP) GROUP ALL;")
+        .query("SELECT count() AS n FROM DB WHERE type::is_string(STYP) GROUP ALL;")
         .await
         .unwrap();
     let rows: Vec<serde_json::Value> = response.take(0).unwrap();

@@ -10,7 +10,7 @@ DEFINE FUNCTION fn::hvac_mat_number($pe: record){
 
 remove function fn::hvac_mat_id;
 DEFINE FUNCTION fn::hvac_mat_id($pe: record){
-    return type::thing('hvac_mat', <int>array::at(string::split(($pe->pe_owner->pe.name)[0], '-'), 3));
+    return type::record('hvac_mat', <int>array::at(string::split(($pe->pe_owner->pe.name)[0], '-'), 3));
 };
 
 //获得风管系统
@@ -38,7 +38,7 @@ DEFINE FUNCTION fn::hvac_mats($pe: record){
 
 remove function fn::hvac_number;
 DEFINE FUNCTION fn::hvac_number($pe: record){
-    let $v = (select value <int>v from type::thing('ATT_UDA', record::id($pe)).udas where u.NAME='/H-SECTCODE')[0];
+    let $v = (select value <int>v from type::record('ATT_UDA', record::id($pe)).udas where u.NAME='/H-SECTCODE')[0];
     return if $v == none {
         return "unset";
     } else {
@@ -59,7 +59,7 @@ DEFINE FUNCTION fn::hvac_zone_name_splits($pe: record){
 remove function fn::hvac_seg_code;
 DEFINE FUNCTION fn::hvac_seg_code($pe: record){
     let $s = fn::hvac_bran_name_splits($pe);
-    return string::join('/', string::concat($s[2], $s[5]), fn::hvac_number($pe));
+    return string::join('/', string::concat(fn::plain_float($s[2]), fn::plain_float($s[5])), fn::plain_float(fn::hvac_number($pe)));
 };
 
 remove function fn::hvac_sub_code;
@@ -108,9 +108,9 @@ DEFINE FUNCTION fn::hvac_width_format($pe: record, $n: option<int>){
     let $is_circle = fn::hvac_shape($pe) == 'CIRC';
     let $w = fn::hvac_width($pe, $n);
     return if $is_circle {
-        return string::concat('φ', $w);
+        return string::concat('φ', fn::plain_float($w));
     } else {
-        return string::replace(<string>$w,'f','');
+        return string::replace(<string> fn::plain_float($w),'f','');
     };
 };
 
@@ -122,7 +122,7 @@ DEFINE FUNCTION fn::hvac_height_format($pe: record, $n: option<int>){
     return if $is_circle {
         return '-';
     } else {
-        return string::replace(<string>$h,'f','');
+        return string::replace(<string> fn::plain_float($h),'f','');
     };
 };
 
@@ -130,8 +130,8 @@ remove function fn::hvac_width_three;
 DEFINE FUNCTION fn::hvac_width_three($pe: record){
     let $is_circle = fn::hvac_shape($pe) == 'CIRC';
     return if $is_circle {
-            return [string::concat('φ', fn::hvac_width($pe)), string::concat( 'φ', fn::hvac_width2($pe) ),
-                string::concat( 'φ', fn::hvac_width3($pe)) ];
+            return [string::concat('φ', fn::plain_float(fn::hvac_width($pe))), string::concat( 'φ', fn::plain_float(fn::hvac_width2($pe)) ),
+                string::concat( 'φ', fn::plain_float(fn::hvac_width3($pe))) ];
         } else {
             return [fn::hvac_width($pe), fn::hvac_width2($pe), fn::hvac_width3($pe)];
         };
@@ -338,7 +338,7 @@ DEFINE FUNCTION fn::hvac_pressure($pe: record){
 
 remove function fn::hvac_shape_with_pressure;
 DEFINE FUNCTION fn::hvac_shape_with_pressure($pe: record){
-    return string::join('/', fn::hvac_shape($pe), fn::hvac_pressure($pe));
+    return string::join('/', fn::plain_float(fn::hvac_shape($pe)), fn::plain_float(fn::hvac_pressure($pe)));
 };
 
 

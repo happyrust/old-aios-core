@@ -47,7 +47,7 @@ DEFINE FUNCTION fn::tape_gask_length($pe:record) {
         0
     };
 
-    return string::replace(string::concat(<string>$pre_length,',',<string>$next_length),'f','')
+    return string::replace(string::concat(<string> fn::plain_float($pre_length),',',<string> fn::plain_float($next_length)),'f','')
 };
 
 

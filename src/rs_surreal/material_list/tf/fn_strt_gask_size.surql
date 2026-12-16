@@ -22,7 +22,7 @@ DEFINE FUNCTION fn::strt_gask_size_2($pe:record) {
 // 垫片类型
 remove function fn::strt_gask_size;
 DEFINE FUNCTION fn::strt_gask_size($pe:record) {
-    return string::concat(fn::strt_gask_size_1($pe),',',fn::strt_gask_size_2($pe));
+    return string::concat(fn::plain_float(fn::strt_gask_size_1($pe)),',',fn::plain_float(fn::strt_gask_size_2($pe)));
 };
 
 remove function fn::strt_gask_length_1;
@@ -48,5 +48,5 @@ DEFINE FUNCTION fn::strt_gask_length_2($pe:record) {
 // 垫片长度
 remove function fn::strt_gask_length;
 DEFINE FUNCTION fn::strt_gask_length($pe:record) {
-    return string::concat(fn::strt_gask_length_1($pe),',',fn::strt_gask_length_2($pe));
+    return string::concat(fn::plain_float(fn::strt_gask_length_1($pe)),',',fn::plain_float(fn::strt_gask_length_2($pe)));
 };

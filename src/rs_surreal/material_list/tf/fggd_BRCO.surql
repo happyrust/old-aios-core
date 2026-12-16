@@ -4,8 +4,8 @@ define function fn::fggd_BRCO($pes:array<record>) {
         fn::pe_to_refno(id) as id, // 参考号
         fn::fggd_bran_code(id)[0] as bran_seg_code, // 管段编号
         string::concat(string::replace(string::split(owner.name,'-')[4]?:'','L','B'),'P') as pressure_level, // 压力等级
-        <string>math::fixed(refno.DESP[40]?:0,2) as w, // 宽
-        <string>math::fixed(refno.DESP[41]?:0.0,2) as h, // 高
+        <string> fn::plain_float(math::fixed(refno.DESP[40]?:0,2)) as w, // 宽
+        <string> fn::plain_float(math::fixed(refno.DESP[41]?:0.0,2)) as h, // 高
         fn::hvac_thickness_tape(id)?:'' as thickness, // 风管壁厚
         fn::hvac_area_tape(id)?:'' as area, // 风管面积
         fn::hvac_weight_tape(id)?:'' as weight,  // 风管总重

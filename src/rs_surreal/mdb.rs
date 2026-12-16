@@ -233,26 +233,30 @@ pub async fn get_mdb_world_site_pes(
 /// 纯数字字符串改成整数；已经是整数则不写。不是纯数字的字符串留下并打印，
 /// 避免 `<int>` 遇到非数字时把整批更新打断。
 pub async fn repair_string_db_styp() -> anyhow::Result<usize> {
-    #[derive(Deserialize)]
+    #[derive(Serialize, Deserialize)]
     struct CountRow {
         n: usize,
     }
+    crate::impl_surreal_value_via_serde!(CountRow);
 
     let mut response = SUL_DB
         .query(
             r#"
             SELECT count() AS n FROM DB
-            WHERE type::is::string(STYP) AND string::matches(STYP, "^[0-9]+$")
+            WHERE type::is_string(STYP) AND string::matches(STYP, "^[0-9]+$")
             GROUP ALL;
             SELECT id, STYP FROM DB
-            WHERE type::is::string(STYP) AND !string::matches(STYP, "^[0-9]+$");
+            WHERE type::is_string(STYP) AND !string::matches(STYP, "^[0-9]+$");
             "#,
         )
         .await
         .map_err(|e| anyhow::anyhow!("检查 DB.STYP 类型失败: {e}"))?;
-    let convertible: Vec<CountRow> = response
-        .take(0)
-        .map_err(|e| anyhow::anyhow!("读取 DB.STYP 字符串条数失败: {e}"))?;
+    let convertible: Vec<CountRow> = match response.take(0) {
+        Ok(rows) => rows,
+        // SurrealDB 4.x：库里还没有 DB 表（新库、导入前）时读它直接报错；2.1 下这里是 0 条，同样无需修正。
+        Err(e) if crate::rs_surreal::is_missing_table_error(&e) => return Ok(0),
+        Err(e) => return Err(anyhow::anyhow!("读取 DB.STYP 字符串条数失败: {e}")),
+    };
     let leftover: Vec<serde_json::Value> = response
         .take(1)
         .map_err(|e| anyhow::anyhow!("读取无法转换的 DB.STYP 失败: {e}"))?;
@@ -263,7 +267,7 @@ pub async fn repair_string_db_styp() -> anyhow::Result<usize> {
             .query(
                 r#"
                 UPDATE DB SET STYP = <int>STYP
-                WHERE type::is::string(STYP) AND string::matches(STYP, "^[0-9]+$");
+                WHERE type::is_string(STYP) AND string::matches(STYP, "^[0-9]+$");
                 "#,
             )
             .await

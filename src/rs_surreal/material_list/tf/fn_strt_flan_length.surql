@@ -46,7 +46,7 @@ DEFINE FUNCTION fn::strt_flan_length_2($pe:record) {
 // 法兰长度
 remove function fn::strt_flan_length;
 DEFINE FUNCTION fn::strt_flan_length($pe:record) {
-    return string::concat(<string>(fn::strt_flan_length_1($pe)?:''),',',<string>(fn::strt_flan_length_2($pe)?:''))
+    return string::concat(<string> fn::plain_float((fn::strt_flan_length_1($pe)?:'')),',',<string> fn::plain_float((fn::strt_flan_length_2($pe)?:'')))
 };
 
 // return fn::strt_flan_length(pe:24381_46952);
@@ -57,7 +57,7 @@ DEFINE FUNCTION fn::strt_flan_length_trns_1($pe:record) {
     let $width = $desp[1]?:0;
     let $height = $desp[2]?:0;
     let $fl_width = $desp[20]?:0;
-    let $height_str = string::e3d_dehash($height);
+    let $height_str = fn::e3d_dehash($height);
 
     return if $height_str == 'DIAM' {
         return math::fixed(($width + $fl_width * 2 ) * 3.14 / 1000 ,2)
@@ -72,7 +72,7 @@ DEFINE FUNCTION fn::strt_flan_length_trns_2($pe:record) {
     let $width_2 = $desp[3]?:0;
     let $height_2 = $desp[4]?:0;
     let $fl_width_2 = $desp[23]?:0;
-    let $height_str_2 = string::e3d_dehash($height_2);
+    let $height_str_2 = fn::e3d_dehash($height_2);
 
     return if $height_str_2 == 'DIAM' {
         return math::fixed(($width_2 + $fl_width_2 * 2 ) * 3.14 / 1000 ,2)
@@ -84,7 +84,7 @@ DEFINE FUNCTION fn::strt_flan_length_trns_2($pe:record) {
 // 法兰长度
 remove function fn::strt_flan_length_trns;
 DEFINE FUNCTION fn::strt_flan_length_trns($pe:record) {
-    return string::concat(<string>(fn::strt_flan_length_trns_1($pe)?:''),',',<string>(fn::strt_flan_length_trns_2($pe)?:''))
+    return string::concat(<string> fn::plain_float((fn::strt_flan_length_trns_1($pe)?:'')),',',<string> fn::plain_float((fn::strt_flan_length_trns_2($pe)?:'')))
 };
 
 remove function fn::strt_flan_length_thre_1;
@@ -134,5 +134,5 @@ DEFINE FUNCTION fn::strt_flan_length_thre_3($pe:record) {
 // 法兰长度
 remove function fn::strt_flan_length_thre;
 DEFINE FUNCTION fn::strt_flan_length_thre($pe:record) {
-    return string::concat(<string>(fn::strt_flan_length_thre_1($pe)?:''),',',<string>(fn::strt_flan_length_thre_2($pe)?:''),',',<string>(fn::strt_flan_length_thre_3($pe)?:''))
+    return string::concat(<string> fn::plain_float((fn::strt_flan_length_thre_1($pe)?:'')),',',<string> fn::plain_float((fn::strt_flan_length_thre_2($pe)?:'')),',',<string> fn::plain_float((fn::strt_flan_length_thre_3($pe)?:'')))
 };

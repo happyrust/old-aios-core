@@ -1,11 +1,13 @@
 use crate::{RefnoEnum, SUL_DB};
 use anyhow::Result;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct CountResult {
     count: usize,
 }
+
+crate::impl_surreal_value_via_serde!(CountResult);
 
 /// Update all records in the inst_relate table that don't have a zone_refno field.
 /// For each record, call fn::find_ancestor_type to find the zone_refno,

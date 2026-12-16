@@ -34,10 +34,10 @@ define function fn::stif_wei($pe:record) {
 remove function fn::stif_sctn_stif;
 define function fn::stif_sctn_stif($pe:record) {
     let $desp = $pe.refno.DESP;
-    let $fl_width_1 = <string>math::fixed($desp[26]?:0,2);
-    let $fl_width_2 = <string>math::fixed($desp[27]?:0,2);
-    let $fl_width_3 = <string>math::fixed($desp[28]?:0,2);
-    return string::concat('L',$fl_width_1,'X',$fl_width_2,'X',$fl_width_3)
+    let $fl_width_1 = <string> fn::plain_float(math::fixed($desp[26]?:0,2));
+    let $fl_width_2 = <string> fn::plain_float(math::fixed($desp[27]?:0,2));
+    let $fl_width_3 = <string> fn::plain_float(math::fixed($desp[28]?:0,2));
+    return string::concat('L',fn::plain_float($fl_width_1),'X',fn::plain_float($fl_width_2),'X',fn::plain_float($fl_width_3))
 };
 
 remove function fn::stif_len_stif;
@@ -59,8 +59,8 @@ define function fn::stif_len_stif($pe:record) {
 remove function fn::stif_wei_stif;
 define function fn::stif_wei_stif($pe:record) {
     let $length = fn::stif_len_stif($pe.id);
-    let $fl_width_1 = <string>math::fixed($desp[26]?:0,2);
-    let $fl_width_2 = <string>math::fixed($desp[27]?:0,2);
-    let $fl_width_3 = <string>math::fixed($desp[28]?:0,2);
+    let $fl_width_1 = <string> fn::plain_float(math::fixed($desp[26]?:0,2));
+    let $fl_width_2 = <string> fn::plain_float(math::fixed($desp[27]?:0,2));
+    let $fl_width_3 = <string> fn::plain_float(math::fixed($desp[28]?:0,2));
     return $length * ($fl_width_1 + $fl_width_2 - $fl_width_3) * $fl_width_3 * 7.85 / 1000
 }

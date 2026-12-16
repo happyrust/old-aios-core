@@ -4,8 +4,8 @@ define function fn::fggd_ofst($pes:array<record>) {
         fn::pe_to_refno(id) as id, // 参考号
         fn::fggd_bran_code(id)[0] as bran_seg_code, // 管段编号
        string::concat(string::replace(string::split(owner.name,'-')[4]?:'','L','B'),'P') as pressure_level, // 压力等级
-        if fn::hvac_shape($this.id) == 'CIRC' { string::concat('φ',<string>math::fixed(refno.DESP[1]?:0,2)) } else { <string>math::fixed(refno.DESP[1]?:0.0,2) } as w, // 宽
-        if fn::hvac_shape($this.id) == 'CIRC' { '' } else { <string>math::fixed(refno.DESP[2]?:0.0,2) } as h, // 高
+        if fn::hvac_shape($this.id) == 'CIRC' { string::concat('φ',<string> fn::plain_float(math::fixed(refno.DESP[1]?:0,2))) } else { <string> fn::plain_float(math::fixed(refno.DESP[1]?:0.0,2)) } as w, // 宽
+        if fn::hvac_shape($this.id) == 'CIRC' { '' } else { <string> fn::plain_float(math::fixed(refno.DESP[2]?:0.0,2)) } as h, // 高
         fn::hvac_thickness_tape(id)?:'' as thickness, // 风管壁厚
         fn::hvac_area_tape(id)?:'' as area, // 风管面积
         fn::hvac_weight_tape(id)?:'' as weight,  // 风管总重

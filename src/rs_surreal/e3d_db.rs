@@ -22,13 +22,21 @@ use surrealdb::engine::any::Any;
 
 ///遍历pe获得最新的sesno
 pub async fn query_pe_latest_sesno(db_num: u32) -> anyhow::Result<u32> {
-    let mut response = SUL_DB
-        .query(format!(
-            r#"object::values((select math::max(sesno) from pe where dbnum={db_num} group all)[0])[0];"#,
-        ))
-        .await?;
-    let max_sesno: Option<u32> = response.take(0)?;
-    Ok(max_sesno.unwrap_or_default())
+    query_pe_latest_sesno_on(&SUL_DB, db_num).await
+}
+
+pub(super) async fn query_pe_latest_sesno_on(db: &Surreal<Any>, db_num: u32) -> anyhow::Result<u32> {
+    // 4.0.2 的 GROUP ALL 即使没有匹配行也会对空组求最大值。
+    let mut response = db
+        .query(
+            "SELECT IF count() > 0 THEN math::max(sesno) ELSE 0 END AS latest
+             FROM pe WHERE dbnum = $dbnum AND sesno != NONE AND sesno != NULL GROUP ALL;",
+        )
+        .bind(("dbnum", db_num))
+        .await?
+        .check()?;
+    let latest: Option<u32> = response.take((0, "latest"))?;
+    Ok(latest.unwrap_or_default())
 }
 
 ///查询数据库中所有文件的最新sesno

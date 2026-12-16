@@ -69,7 +69,7 @@ DEFINE FUNCTION fn::strt_flan_weight_2($pe:record) {
 // 法兰重量
 remove function fn::strt_flan_weight;
 DEFINE FUNCTION fn::strt_flan_weight($pe:record) {
-   return string::concat(<string>(fn::strt_flan_weight_1($pe)?:''),',',<string>(fn::strt_flan_weight_2($pe)?:''));
+   return string::concat(<string> fn::plain_float((fn::strt_flan_weight_1($pe)?:'')),',',<string> fn::plain_float((fn::strt_flan_weight_2($pe)?:'')));
 };
 
 remove function fn::strt_flan_weight_trns_1;
@@ -142,7 +142,7 @@ DEFINE FUNCTION fn::strt_flan_weight_trns_2($pe:record) {
 // 法兰重量
 remove function fn::strt_flan_weight_trns;
 DEFINE FUNCTION fn::strt_flan_weight_trns($pe:record) {
-   return string::concat(<string>(fn::strt_flan_weight_trns_1($pe)?:''),',',<string>(fn::strt_flan_weight_trns_2($pe)?:''));
+   return string::concat(<string> fn::plain_float((fn::strt_flan_weight_trns_1($pe)?:'')),',',<string> fn::plain_float((fn::strt_flan_weight_trns_2($pe)?:'')));
 };
 
 remove function fn::strt_flan_weight_thre_1;
@@ -215,5 +215,5 @@ DEFINE FUNCTION fn::strt_flan_weight_thre_2($pe:record) {
 // 法兰重量
 remove function fn::strt_flan_weight_thre;
 DEFINE FUNCTION fn::strt_flan_weight_thre($pe:record) {
-   return string::concat(<string>(fn::strt_flan_weight_thre_1($pe)?:''),',',<string>(fn::strt_flan_weight_thre_2($pe)?:''));
+   return string::concat(<string> fn::plain_float((fn::strt_flan_weight_thre_1($pe)?:'')),',',<string> fn::plain_float((fn::strt_flan_weight_thre_2($pe)?:'')));
 };

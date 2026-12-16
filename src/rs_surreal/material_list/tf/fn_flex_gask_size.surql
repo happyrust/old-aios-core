@@ -36,7 +36,7 @@ DEFINE FUNCTION fn::flex_gask_size_next($pe:record) {
 
 remove function fn::flex_gask_size;
 DEFINE FUNCTION fn::flex_gask_size($pe:record) {
-    return string::concat(array::first(fn::flex_gask_size_pre($pe)).size,',',array::first(fn::flex_gask_size_next($pe)).size);
+    return string::concat(fn::plain_float(array::first(fn::flex_gask_size_pre($pe)).size),',',fn::plain_float(array::first(fn::flex_gask_size_next($pe)).size));
 };
 
 
