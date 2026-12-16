@@ -149,11 +149,13 @@ pub async fn connect_surdb(
         .connect((conn_str, config))
         .with_capacity(1000)
         .await?;
-    SUL_DB.use_ns(ns).use_db(db).await?;
+    // SurrealDB 4.x：先以 Root 登录再 use。登录前（匿名）的 use 不会隐式创建 NS/DB，
+    // 全新实例上后续查询会报 NsNotFound；登录后 use 才与 2.1 的隐式建库一致。
     SUL_DB.signin(Root {
         username: username.to_string(),
         password: password.to_string(),
     }).await?;
+    SUL_DB.use_ns(ns).use_db(db).await?;
     Ok(())
 }
 
@@ -165,11 +167,13 @@ pub async fn connect_kvdb(
     password: &str,
 ) -> Result<(), surrealdb::Error> {
     SUL_DB.connect(conn_str).with_capacity(1000).await?;
-    SUL_DB.use_ns(ns).use_db(db).await?;
+    // SurrealDB 4.x：先以 Root 登录再 use。登录前（匿名）的 use 不会隐式创建 NS/DB，
+    // 全新实例上后续查询会报 NsNotFound；登录后 use 才与 2.1 的隐式建库一致。
     SUL_DB.signin(Root {
         username: username.to_string(),
         password: password.to_string(),
     }).await?;
+    SUL_DB.use_ns(ns).use_db(db).await?;
     Ok(())
 }
 

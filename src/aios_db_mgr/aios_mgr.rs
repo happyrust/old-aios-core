@@ -27,15 +27,17 @@ pub async fn init_surreal_with_signin(db_option: &DbOption) -> anyhow::Result<()
         .connect(db_option.get_version_db_conn_str())
         .with_capacity(1000)
         .await?;
-    SUL_DB
-        .use_ns(&db_option.surreal_ns)
-        .use_db(&db_option.project_name)
-        .await?;
+    // SurrealDB 4.x：先以 Root 登录再 use。登录前（匿名）的 use 不会隐式创建 NS/DB，
+    // 全新实例上后续查询会报 NsNotFound；登录后 use 才与 2.1 的隐式建库一致。
     SUL_DB
         .signin(Root {
             username: db_option.v_user.clone(),
             password: db_option.v_password.clone(),
         })
+        .await?;
+    SUL_DB
+        .use_ns(&db_option.surreal_ns)
+        .use_db(&db_option.project_name)
         .await?;
     Ok(())
 }

@@ -534,16 +534,9 @@ pub async fn init_test_surreal() -> Result<DbOption, HandleError> {
             msg: format!("Failed to connect to database: {}", e),
         })?;
 
-    // Set namespace and database
-    SUL_DB
-        .use_ns(&db_option.surreal_ns)
-        .use_db(&db_option.project_name)
-        .await
-        .map_err(|e| HandleError::SurrealError {
-            msg: format!("Failed to set namespace and database: {}", e),
-        })?;
-
     // Sign in
+    // SurrealDB 4.x：先以 Root 登录再 use。登录前（匿名）的 use 不会隐式创建 NS/DB，
+    // 全新实例上后续查询会报 NsNotFound；登录后 use 才与 2.1 的隐式建库一致。
     SUL_DB
         .signin(Root {
             username: db_option.v_user.clone(),
@@ -552,6 +545,15 @@ pub async fn init_test_surreal() -> Result<DbOption, HandleError> {
         .await
         .map_err(|e| HandleError::SurrealError {
             msg: format!("Failed to sign in: {}", e),
+        })?;
+
+    // Set namespace and database
+    SUL_DB
+        .use_ns(&db_option.surreal_ns)
+        .use_db(&db_option.project_name)
+        .await
+        .map_err(|e| HandleError::SurrealError {
+            msg: format!("Failed to set namespace and database: {}", e),
         })?;
 
     // Define common functions
@@ -577,15 +579,17 @@ pub async fn init_surreal() -> anyhow::Result<()> {
         .connect((db_option.get_version_db_conn_str(), config))
         .with_capacity(1000)
         .await?;
-    SUL_DB
-        .use_ns(&db_option.surreal_ns)
-        .use_db(&db_option.project_name)
-        .await?;
+    // SurrealDB 4.x：先以 Root 登录再 use。登录前（匿名）的 use 不会隐式创建 NS/DB，
+    // 全新实例上后续查询会报 NsNotFound；登录后 use 才与 2.1 的隐式建库一致。
     SUL_DB
         .signin(Root {
             username: db_option.v_user.clone(),
             password: db_option.v_password.clone(),
         })
+        .await?;
+    SUL_DB
+        .use_ns(&db_option.surreal_ns)
+        .use_db(&db_option.project_name)
         .await?;
     // Define common functions
     define_common_functions()
@@ -605,15 +609,17 @@ pub async fn init_second_unit_surreal() -> anyhow::Result<()> {
         .connect((db_option.get_version_db_conn_str(), config))
         .with_capacity(1000)
         .await?;
-    SECOND_SUL_DB
-        .use_ns(&db_option.surreal_ns)
-        .use_db(&db_option.project_name)
-        .await?;
+    // SurrealDB 4.x：先以 Root 登录再 use。登录前（匿名）的 use 不会隐式创建 NS/DB，
+    // 全新实例上后续查询会报 NsNotFound；登录后 use 才与 2.1 的隐式建库一致。
     SECOND_SUL_DB
         .signin(Root {
             username: db_option.v_user.clone(),
             password: db_option.v_password.clone(),
         })
+        .await?;
+    SECOND_SUL_DB
+        .use_ns(&db_option.surreal_ns)
+        .use_db(&db_option.project_name)
         .await?;
     Ok(())
 }
@@ -649,16 +655,9 @@ pub async fn init_demo_test_surreal() -> Result<DbOption, HandleError> {
             msg: format!("Failed to connect to database: {}", e),
         })?;
 
-    // Set namespace and database
-    SUL_DB
-        .use_ns(&db_option.surreal_ns)
-        .use_db(&db_option.project_name)
-        .await
-        .map_err(|e| HandleError::SurrealError {
-            msg: format!("Failed to set namespace and database: {}", e),
-        })?;
-
     // Sign in
+    // SurrealDB 4.x：先以 Root 登录再 use。登录前（匿名）的 use 不会隐式创建 NS/DB，
+    // 全新实例上后续查询会报 NsNotFound；登录后 use 才与 2.1 的隐式建库一致。
     SUL_DB
         .signin(Root {
             username: db_option.v_user.clone(),
@@ -667,6 +666,15 @@ pub async fn init_demo_test_surreal() -> Result<DbOption, HandleError> {
         .await
         .map_err(|e| HandleError::SurrealError {
             msg: format!("Failed to sign in: {}", e),
+        })?;
+
+    // Set namespace and database
+    SUL_DB
+        .use_ns(&db_option.surreal_ns)
+        .use_db(&db_option.project_name)
+        .await
+        .map_err(|e| HandleError::SurrealError {
+            msg: format!("Failed to set namespace and database: {}", e),
         })?;
 
     // Define common functions
