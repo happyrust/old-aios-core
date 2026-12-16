@@ -39,6 +39,8 @@ pub mod staging;
 
 /// ADR-053 direct 读路由（provider trait 与生成期执行上下文）。
 pub mod direct;
+#[cfg(test)]
+mod compat402_tests;
 
 pub use cate::*;
 pub use direct::*;
