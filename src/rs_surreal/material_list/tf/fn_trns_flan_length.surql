@@ -1,11 +1,11 @@
 // 法兰长度
 remove function fn::trns_flan_size;
 DEFINE FUNCTION fn::trns_flan_size($pe:record) {
-    let $height2 = string::e3d_dehash($pe.refno.DESP[4]);
+    let $height2 = fn::e3d_dehash($pe.refno.DESP[4]);
     let $width = $pe.refno.DESP[1]?:0.0;
     let $width2 = $pe.refno.DESP[3]?:0.0;
     let $height = $pe.refno.DESP[2]?:0.0;
-    let $height_str = string::e3d_dehash($height);
+    let $height_str = fn::e3d_dehash($height);
     let $fl_width = $pe.refno.DESP[20]?:0.0;
     let $fl_width2 = $pe.refno.DESP[23]?:0.0;
 

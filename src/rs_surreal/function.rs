@@ -134,6 +134,7 @@ pub const REQUIRED_FUNCTIONS: &[&str] = &[
     "room_height",
     "room_top_height",
     "plain_float",
+    "e3d_dehash",
 ];
 
 /// 初始化校验必须存在的表名清单（对应 `INFO FOR DB` 的 `tables` 键）。

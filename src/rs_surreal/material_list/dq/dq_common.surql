@@ -22,7 +22,7 @@ DEFINE FUNCTION fn::dq_horizontal_or_vertical($pe:record) {
 
 remove FUNCTION fn::get_unit_number;
 DEFINE FUNCTION fn::get_unit_number($id:record) {
-    RETURN string::slice(fn::find_ancestor_type($id, "SITE").name, 1, 1);
+    RETURN string::slice(fn::find_ancestor_type($id, "SITE").name, 1, 2);
 };
 
 remove FUNCTION fn::get_project_number;

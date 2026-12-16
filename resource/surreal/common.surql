@@ -33,6 +33,22 @@ DEFINE FUNCTION OVERWRITE fn::plain_float($v: any) {
     RETURN $v;
 };
 
+-- 生产用的 2.1.4-fork 内置 `string::e3d_dehash(number)`（E3D 词哈希 → 文本，与 e3d_attlib::db1_dehash 同算法），
+-- 官方 4.x 没有这个函数，材料表脚本里的调用改到这里（2026-12-16 与 fork 逐值对照一致）。
+-- 入参取整同 fork 的 `u32::try_from(Number)`：负数、≥ 2^32 记 0，小数向零截断；NONE 报参数类型错（同 fork）。
+-- 注意 4.x 的 `string::slice(s, start, end)` 第三参是结束下标（2.1 是长度）。
+DEFINE FUNCTION OVERWRITE fn::e3d_dehash($n: number) {
+    LET $h = IF $n < 0 OR $n >= 4294967296 { 0 } ELSE { <int> math::floor($n) };
+    IF $h > 387951929 {
+        LET $k = ($h - 387951929) % 16777216;
+        LET $tbl = ' !"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_';
+        RETURN string::concat(':', array::join(array::map(array::filter([1, 64, 4096, 262144, 16777216, 1073741824], |$p| $k / $p > 0), |$p| string::slice($tbl, ($k / $p) % 64, ($k / $p) % 64 + 1)), ''));
+    };
+    IF $h <= 531441 { RETURN ''; };
+    LET $k = $h - 531441;
+    RETURN array::join(array::map(array::filter([1, 27, 729, 19683, 531441, 14348907, 387420489], |$p| $k / $p > 0), |$p| string::slice('@ABCDEFGHIJKLMNOPQRSTUVWXYZ', ($k / $p) % 27, ($k / $p) % 27 + 1)), '');
+};
+
 REMOVE FUNCTION fn::ancestor;
 -- 备用方案（仅历史版本记录、显式查 WORL 或 tree_idx 不可用兜底时使用，非必要不要直接调用）。
 -- 常规当前版本祖先查询统一走 fn::ancestors / fn::ancestor_path（基于 tree_idx，无 9 跳截断）。

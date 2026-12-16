@@ -24,7 +24,7 @@ DEFINE FUNCTION fn::is_valve_support($pe:record) {
 
 remove function fn::get_valve_param;
 DEFINE FUNCTION fn::get_valve_param($catr:record, $param_name:string) {
-    LET $is_r = string::slice($catr.name?:'', 4, 1) == "R";
+    LET $is_r = string::slice($catr.name?:'', 4, 5) == "R";
     RETURN 
         if $is_r && $param_name == 'weight'{
             math::fixed($catr.refno.PARA[14]?:0, 2)

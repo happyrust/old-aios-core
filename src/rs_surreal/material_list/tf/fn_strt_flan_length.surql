@@ -57,7 +57,7 @@ DEFINE FUNCTION fn::strt_flan_length_trns_1($pe:record) {
     let $width = $desp[1]?:0;
     let $height = $desp[2]?:0;
     let $fl_width = $desp[20]?:0;
-    let $height_str = string::e3d_dehash($height);
+    let $height_str = fn::e3d_dehash($height);
 
     return if $height_str == 'DIAM' {
         return math::fixed(($width + $fl_width * 2 ) * 3.14 / 1000 ,2)
@@ -72,7 +72,7 @@ DEFINE FUNCTION fn::strt_flan_length_trns_2($pe:record) {
     let $width_2 = $desp[3]?:0;
     let $height_2 = $desp[4]?:0;
     let $fl_width_2 = $desp[23]?:0;
-    let $height_str_2 = string::e3d_dehash($height_2);
+    let $height_str_2 = fn::e3d_dehash($height_2);
 
     return if $height_str_2 == 'DIAM' {
         return math::fixed(($width_2 + $fl_width_2 * 2 ) * 3.14 / 1000 ,2)
