@@ -19,8 +19,7 @@ pub struct SPdmsElement {
     ///小版本号
     pub sesno: i32,
 
-    #[serde(default)]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "deserialize_status_code", skip_serializing_if = "Option::is_none")]
     pub status_code: Option<String>,
     pub cata_hash: String,
     ///锁定模型
@@ -29,6 +28,21 @@ pub struct SPdmsElement {
     pub deleted: bool,
     #[serde(default)]
     pub op: EleOperation,
+}
+
+// gen_sur_json 会为缺省状态写 NULL。4.x 的 Option 仅将 NONE 当作缺省值，
+// 旧行的显式 NULL 要和未写字段同样处理，其他类型仍须拒绝。
+fn deserialize_status_code<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    if !deserializer.is_human_readable() {
+        return Option::<String>::deserialize(deserializer);
+    }
+    match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Null => Ok(None),
+        serde_json::Value::String(text) => Ok(Some(text)),
+        _ => Err(serde::de::Error::custom("status_code 必须为字符串或空值")),
+    }
 }
 
 crate::impl_surreal_value_via_serde!(SPdmsElement);

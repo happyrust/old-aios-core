@@ -81,6 +81,21 @@ async fn valve_own_aabb(valve: RefnoEnum) -> anyhow::Result<Option<Aabb>> {
     Ok(row.and_then(|row| row.aabb))
 }
 
+/// VALV 是动态名词表，尚未写入过阀门的库不一定有这张表。
+pub(crate) async fn unlinked_valves_on(
+    db: &surrealdb::Surreal<surrealdb::engine::any::Any>,
+) -> anyhow::Result<Vec<RefnoEnum>> {
+    let mut response = db
+        .query("SELECT VALUE REFNO FROM VALV WHERE array::len(REFNO->nearest_relate) = 0;")
+        .await?;
+    match response.take(0) {
+        Ok(rows) => Ok(rows),
+        Err(err) if crate::rs_surreal::is_missing_table_error(&err)
+            && err.to_string().contains("The table 'VALV'") => Ok(Vec::new()),
+        Err(err) => Err(err.into()),
+    }
+}
+
 /// 给还没有楼板边的阀门挂上 `nearest_relate`（阀门底面 4 角 + 中心向 -Z 打射线，
 /// 取最近的 FLOOR）。
 ///
@@ -103,11 +118,7 @@ async fn valve_own_aabb(valve: RefnoEnum) -> anyhow::Result<Option<Aabb>> {
 /// 5. 全部阀门一次性取 AABB、一次性批量打射线（[`query_neareast_below_points`]）：
 ///    以前每个阀门一次 R-tree 遍历，现在 600 台阀门共用一次包络粗筛。
 pub async fn cal_valve_nearest_floor() -> anyhow::Result<usize> {
-    let mut response = SUL_DB
-        .query("SELECT VALUE REFNO FROM VALV WHERE array::len(REFNO->nearest_relate) = 0;")
-        .await?
-        .check()?;
-    let refnos: Vec<RefnoEnum> = response.take(0)?;
+    let refnos = unlinked_valves_on(&SUL_DB).await?;
     if refnos.is_empty() {
         return Ok(0);
     }

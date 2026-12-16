@@ -287,6 +287,106 @@ async fn assert_record_id_roundtrip(db: &Surreal<Any>) {
     println!("RECORD_ID_LITERALS {lits:?}");
 }
 
+async fn assert_pe_status_roundtrip(db: &Surreal<Any>) {
+    use crate::pe::SPdmsElement;
+
+    let element = SPdmsElement {
+        refno: RefnoEnum::from("24381_331"),
+        owner: RefnoEnum::from("24381_330"),
+        noun: "EQUI".to_owned(),
+        name: "/PUMP".to_owned(),
+        dbnum: 7997,
+        sesno: 7,
+        ..Default::default()
+    };
+    let key = element.refno.to_pe_key();
+    db.query(format!("INSERT INTO pe {};", element.gen_sur_json(Some(key.clone()))))
+        .await.unwrap().check().unwrap();
+    let read = || super::get_pe_on(db, element.refno);
+    assert_eq!(read().await.unwrap(), Some(element.clone()));
+    for (literal, expected) in [("'ready'", Some("ready")), ("NONE", None), ("NULL", None)] {
+        db.query(format!("UPDATE {key} SET status_code={literal};"))
+            .await.unwrap().check().unwrap();
+        assert_eq!(read().await.unwrap().unwrap().status_code.as_deref(), expected);
+    }
+    assert!(super::get_pe_on(db, RefnoEnum::from("24381_332")).await.unwrap().is_none());
+    db.query(format!("UPDATE {key} SET status_code=123;"))
+        .await.unwrap().check().unwrap();
+    assert!(read().await.is_err(), "非法状态码不能被当作缺省值");
+}
+
+#[tokio::test]
+async fn compat402_pe_status_roundtrip_mem() {
+    let db = mem_any("compat402", "pe_status").await;
+    assert_pe_status_roundtrip(&db).await;
+}
+
+#[tokio::test]
+#[ignore = "需要 S4A_SURREAL_URL 指向真实 SurrealDB 4.0.2 实例"]
+async fn compat402_server_pe_status_roundtrip() {
+    let cfg = server_cfg().expect("需要配置独立测试实例");
+    let db = server_any(&cfg, &uniq("cc_pe_status"), "pe_status").await;
+    assert_pe_status_roundtrip(&db).await;
+}
+
+async fn assert_optional_indexes_and_valves(db: &Surreal<Any>) {
+    use crate::spatial::pipe::unlinked_valves_on;
+
+    init_surreal_schema_on(db, &SchemaInitOptions::embedded_only(RoomCodeVariant::Hd))
+        .await
+        .unwrap();
+    assert!(unlinked_valves_on(db).await.unwrap().is_empty());
+    for _ in 0..2 {
+        super::create_geom_index_on(db).await.unwrap();
+        super::define_room_index_on(db).await.unwrap();
+        super::define_ses_index_on(db).await.unwrap();
+        super::define_fullname_index_on(db).await.unwrap();
+    }
+    for (table, index) in [
+        ("neg_relate", "unique_neg_relate"),
+        ("nearest_relate", "unique_nearest_relate"),
+        ("room_relate", "unique_room_relate"),
+        ("room_panel_relate", "unique_room_panel_relate"),
+        ("ses", "date_index"),
+        ("ses", "dbnum_index"),
+        ("ses", "sesno_index"),
+        ("pe", "fulltext_name"),
+    ] {
+        let info = take_json(db, &format!("INFO FOR TABLE {table};")).await;
+        assert!(info["indexes"][index].is_string(), "{table}.{index}: {info}");
+    }
+    db.query(
+        "CREATE pe:⟨24381_11⟩ SET name='Main Valve';
+         CREATE pe:⟨24381_12⟩ SET name='Other Valve';
+         CREATE VALV:one SET REFNO=pe:⟨24381_11⟩;
+         CREATE VALV:two SET REFNO=pe:⟨24381_12⟩;
+         CREATE FLOOR:base;
+         RELATE pe:⟨24381_12⟩->nearest_relate->FLOOR:base;",
+    )
+    .await.unwrap().check().unwrap();
+    let rows = unlinked_valves_on(db).await.unwrap();
+    assert_eq!(rows, vec![RefnoEnum::from("24381_11")]);
+    let names = take_json(db, "SELECT VALUE name FROM pe WHERE name @1@ 'main';").await;
+    assert_eq!(names, serde_json::json!(["Main Valve"]));
+}
+
+#[tokio::test]
+async fn compat402_optional_indexes_and_valves_mem() {
+    let db = mem_any("compat402", "optional_indexes").await;
+    assert_optional_indexes_and_valves(&db).await;
+}
+
+#[tokio::test]
+#[ignore = "需要 S4A_SURREAL_URL 指向真实 SurrealDB 4.0.2 实例"]
+async fn compat402_server_optional_indexes_and_valves() {
+    let Some(cfg) = server_cfg() else {
+        eprintln!("跳过：未设置 S4A_SURREAL_URL");
+        return;
+    };
+    let db = server_any(&cfg, &uniq("cc_indexes"), "indexes").await;
+    assert_optional_indexes_and_valves(&db).await;
+}
+
 #[tokio::test]
 async fn compat402_schema_reinstall_is_idempotent_mem() {
     let db = mem_any("compat402", "schema_idem").await;

@@ -1,4 +1,4 @@
-use crate::{SUL_DB, options::DbOption};
+use crate::SUL_DB;
 use surrealdb::Surreal;
 use surrealdb::engine::any::Any;
 
@@ -6,24 +6,22 @@ use surrealdb::engine::any::Any;
 // 与 mem↔fork 一致性套件（ADR-017）要在非 SUL_DB 的库上重放同一组索引定义，
 // SQL 文本必须只有一份，否则两边迟早漂移。
 
-///创建几何相关索引索引
+/// 创建几何关系索引。
 pub async fn create_geom_index() -> anyhow::Result<()> {
     create_geom_index_on(&SUL_DB).await
 }
 
 pub async fn create_geom_index_on(db: &Surreal<Any>) -> anyhow::Result<()> {
-    //针对一些特殊的表，需要先创建表，定义索引
-    //DEFINE INDEX unique_geo_relate ON TABLE geo_relate COLUMNS in, geom_refno UNIQUE;
-    // DEFINE INDEX unique_tubi_relate ON TABLE tubi_relate COLUMNS arrive, leave UNIQUE
-    //DEFINE INDEX unique_inst_relate ON TABLE inst_relate COLUMNS in, out UNIQUE;
     db.query(
         r#"
-                DEFINE INDEX unique_neg_relate ON TABLE neg_relate COLUMNS in, out UNIQUE;
-                DEFINE INDEX unique_nearest_relate ON TABLE nearest_relate COLUMNS in, out UNIQUE;
-             "#,
+        DEFINE TABLE IF NOT EXISTS neg_relate SCHEMALESS;
+        DEFINE TABLE IF NOT EXISTS nearest_relate SCHEMALESS;
+        DEFINE INDEX IF NOT EXISTS unique_neg_relate ON TABLE neg_relate COLUMNS in, out UNIQUE;
+        DEFINE INDEX IF NOT EXISTS unique_nearest_relate ON TABLE nearest_relate COLUMNS in, out UNIQUE;
+        "#,
     )
-    .await
-    .unwrap();
+    .await?
+    .check()?;
     Ok(())
 }
 
@@ -35,12 +33,12 @@ pub async fn define_room_index_on(db: &Surreal<Any>) -> anyhow::Result<()> {
     //针对一些特殊的表，需要先创建表，定义索引
     db.query(
         r#"
-        DEFINE INDEX unique_room_relate ON TABLE room_relate COLUMNS in, out UNIQUE;
-        DEFINE INDEX unique_room_panel_relate ON TABLE room_panel_relate COLUMNS in, out UNIQUE;
+        DEFINE INDEX IF NOT EXISTS unique_room_relate ON TABLE room_relate COLUMNS in, out UNIQUE;
+        DEFINE INDEX IF NOT EXISTS unique_room_panel_relate ON TABLE room_panel_relate COLUMNS in, out UNIQUE;
                "#,
     )
-    .await
-    .unwrap();
+    .await?
+    .check()?;
     Ok(())
 }
 
@@ -64,13 +62,14 @@ pub async fn define_fullname_index() -> anyhow::Result<()> {
 }
 
 pub async fn define_fullname_index_on(db: &Surreal<Any>) -> anyhow::Result<()> {
-    //针对一些特殊的表，需要先创建表，定义索引
-    db
-        .query(r#"DEFINE ANALYZER name_fulltext TOKENIZERS class FILTERS lowercase;
-                    DEFINE INDEX fulltext_name ON TABLE pe FIELDS name SEARCH ANALYZER name_fulltext BM25 HIGHLIGHTS;
-                "#)
-        .await
-        .unwrap();
+    db.query(
+        r#"
+        DEFINE ANALYZER IF NOT EXISTS name_fulltext TOKENIZERS class FILTERS lowercase;
+        DEFINE INDEX IF NOT EXISTS fulltext_name ON TABLE pe FIELDS name FULLTEXT ANALYZER name_fulltext BM25 HIGHLIGHTS;
+        "#,
+    )
+    .await?
+    .check()?;
     Ok(())
 }
 
@@ -109,12 +108,12 @@ pub async fn define_ses_index_on(db: &Surreal<Any>) -> anyhow::Result<()> {
     //针对一些特殊的表，需要先创建表，定义索引
     db.query(
         r#"
-        DEFINE INDEX date_index ON ses COLUMNS date;
-        DEFINE INDEX dbnum_index ON ses COLUMNS dbnum;
-        DEFINE INDEX sesno_index ON ses COLUMNS sesno;
+        DEFINE INDEX IF NOT EXISTS date_index ON ses COLUMNS date;
+        DEFINE INDEX IF NOT EXISTS dbnum_index ON ses COLUMNS dbnum;
+        DEFINE INDEX IF NOT EXISTS sesno_index ON ses COLUMNS sesno;
                 "#,
     )
-    .await
-    .unwrap();
+    .await?
+    .check()?;
     Ok(())
 }
