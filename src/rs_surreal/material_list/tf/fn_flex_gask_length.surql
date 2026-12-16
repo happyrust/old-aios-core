@@ -122,9 +122,9 @@ DEFINE FUNCTION fn::flex_gask_length_next($pe:record) {
 
 remove function fn::flex_gask_size;
 DEFINE FUNCTION fn::flex_gask_size($pe:record) {
-    let $a = <string> array::first(fn::tape_gask_size_pre($pe)).size ?:'';
-    let $b = <string>array::first(fn::tape_gask_size_next($pe)).size ?:'';
-    return string::concat($a, ',', $b);
+    let $a = <string> fn::plain_float(array::first(fn::tape_gask_size_pre($pe)).size) ?:'';
+    let $b = <string> fn::plain_float(array::first(fn::tape_gask_size_next($pe)).size) ?:'';
+    return string::concat(fn::plain_float($a), ',', fn::plain_float($b));
 };
 
 

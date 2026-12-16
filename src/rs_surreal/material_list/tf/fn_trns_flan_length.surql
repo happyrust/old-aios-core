@@ -10,8 +10,8 @@ DEFINE FUNCTION fn::trns_flan_size($pe:record) {
     let $fl_width2 = $pe.refno.DESP[23]?:0.0;
 
     return if $height2 == 'DIAM' {
-        array::join([<string>(($width + $height + $fl_width * 2 ) / 1000),<string>((($width2 + $fl_width2 * 2 ) * 3.14) / 1000)],';')
+        array::join([<string> fn::plain_float((($width + $height + $fl_width * 2 ) / 1000)),<string> fn::plain_float(((($width2 + $fl_width2 * 2 ) * 3.14) / 1000))],';')
     } else if $height_str == 'DIAM' {
-        array::join([<string>((($width + $fl_width * 2 ) * 3.14) / 1000),<string>((($width2 + $height2 + $fl_width2 * 2 ) * 2) / 1000)],';')
+        array::join([<string> fn::plain_float(((($width + $fl_width * 2 ) * 3.14) / 1000)),<string> fn::plain_float(((($width2 + $height2 + $fl_width2 * 2 ) * 2) / 1000))],';')
     }
 }

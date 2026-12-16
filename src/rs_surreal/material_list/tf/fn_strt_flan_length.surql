@@ -46,7 +46,7 @@ DEFINE FUNCTION fn::strt_flan_length_2($pe:record) {
 // 法兰长度
 remove function fn::strt_flan_length;
 DEFINE FUNCTION fn::strt_flan_length($pe:record) {
-    return string::concat(<string>(fn::strt_flan_length_1($pe)?:''),',',<string>(fn::strt_flan_length_2($pe)?:''))
+    return string::concat(<string> fn::plain_float((fn::strt_flan_length_1($pe)?:'')),',',<string> fn::plain_float((fn::strt_flan_length_2($pe)?:'')))
 };
 
 // return fn::strt_flan_length(pe:24381_46952);
@@ -84,7 +84,7 @@ DEFINE FUNCTION fn::strt_flan_length_trns_2($pe:record) {
 // 法兰长度
 remove function fn::strt_flan_length_trns;
 DEFINE FUNCTION fn::strt_flan_length_trns($pe:record) {
-    return string::concat(<string>(fn::strt_flan_length_trns_1($pe)?:''),',',<string>(fn::strt_flan_length_trns_2($pe)?:''))
+    return string::concat(<string> fn::plain_float((fn::strt_flan_length_trns_1($pe)?:'')),',',<string> fn::plain_float((fn::strt_flan_length_trns_2($pe)?:'')))
 };
 
 remove function fn::strt_flan_length_thre_1;
@@ -134,5 +134,5 @@ DEFINE FUNCTION fn::strt_flan_length_thre_3($pe:record) {
 // 法兰长度
 remove function fn::strt_flan_length_thre;
 DEFINE FUNCTION fn::strt_flan_length_thre($pe:record) {
-    return string::concat(<string>(fn::strt_flan_length_thre_1($pe)?:''),',',<string>(fn::strt_flan_length_thre_2($pe)?:''),',',<string>(fn::strt_flan_length_thre_3($pe)?:''))
+    return string::concat(<string> fn::plain_float((fn::strt_flan_length_thre_1($pe)?:'')),',',<string> fn::plain_float((fn::strt_flan_length_thre_2($pe)?:'')),',',<string> fn::plain_float((fn::strt_flan_length_thre_3($pe)?:'')))
 };

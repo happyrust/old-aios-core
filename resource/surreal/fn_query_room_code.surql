@@ -63,7 +63,7 @@ DEFINE FUNCTION fn::single_room_code($pe:record) {
     if $code == none {
         return none;
     };
-    return string::concat($prefix, '-', $code);
+    return string::concat(fn::plain_float($prefix), '-', fn::plain_float($code));
 };
 
 remove function if exists fn::room_vote_codes;
@@ -200,10 +200,10 @@ define function fn::get_room_code_from_name($pe:record) {
     if $room == NONE || !string::matches($room,"^[A-Z][0-9]{3}$") { return NONE; };
     return $room;
     // 找到对应的frmw
-    let $frmw = (select value NAME from FRMW where NAME != NONE && string::ends_with(NAME,string::concat('-R-',$room)))[0];
+    let $frmw = (select value NAME from FRMW where NAME != NONE && string::ends_with(NAME,string::concat('-R-',fn::plain_float($room))))[0];
     if $frmw == NONE { return NONE; };
     let $frmw_split = string::split($frmw,'-');
     // 直接用数组索引，方便判断是否是房间，不是房间就是NONE
-    let $room_code = string::concat(string::slice($frmw_split[0]?:'/',1),'-',$frmw_split[4]?:'');
+    let $room_code = string::concat(string::slice($frmw_split[0]?:'/',1),'-',fn::plain_float($frmw_split[4]?:''));
     return if $room_code == '-' { return NONE; } else { return $room_code; };
 };

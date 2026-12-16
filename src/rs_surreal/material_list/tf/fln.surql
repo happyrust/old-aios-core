@@ -256,18 +256,18 @@ DEFINE FUNCTION fn::hvac_fl_spec3($pe: record) {
 remove function fn::hvac_fl_type_spec;
 DEFINE FUNCTION fn::hvac_fl_type_spec($pe: record, $num: option<int>) {
     return if $num == none || $num == 1 {
-        return string::concat(fn::hvac_fl_type($pe), <string> fn::hvac_fl_spec($pe));
+        return string::concat(fn::plain_float(fn::hvac_fl_type($pe)), <string> fn::plain_float(fn::hvac_fl_spec($pe)));
     } else if $num == 2 {
-        return string::concat(fn::hvac_fl_type2($pe), <string> fn::hvac_fl_spec2($pe));
+        return string::concat(fn::plain_float(fn::hvac_fl_type2($pe)), <string> fn::plain_float(fn::hvac_fl_spec2($pe)));
     } else if $num == 3 {
-        return string::concat(fn::hvac_fl_type3($pe), <string> fn::hvac_fl_spec3($pe));
+        return string::concat(fn::plain_float(fn::hvac_fl_type3($pe)), <string> fn::plain_float(fn::hvac_fl_spec3($pe)));
     };
 };
 
 
 remove function fn::hvac_shape_fl_type;
 DEFINE FUNCTION fn::hvac_shape_fl_type($pe: record) {
-    return string::concat(fn::hvac_shape($pe),',', fn::hvac_fl_type($pe));
+    return string::concat(fn::plain_float(fn::hvac_shape($pe)),',', fn::plain_float(fn::hvac_fl_type($pe)));
 };
 
 remove function fn::hvac_fl_name;

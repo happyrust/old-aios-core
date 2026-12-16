@@ -20,6 +20,19 @@
 -- 计数，别的 reason 也数进来了），带索引字段又带别的条件就对子查询计数。
 DEFINE INDEX IF NOT EXISTS pe_dbnum_noun ON pe FIELDS dbnum, noun;
 
+-- SurrealDB 4.x 把 float 转成字符串时带字面量后缀：`<string> 1.5` 得 "1.5f"、`<string> 2.0` 得 "2f"、
+-- `string::concat('L=', 1200.0, 'mm')` 得 "L=1200fmm"；2.1 是 "1.5" / "2" / "L=1200mm"（2026-12-16 双版本探针）。
+-- 材料表尺寸、名称等文本凡是 `<string>` / `string::concat` / `string::join` 碰到可能是 float 的值，都先过这里：
+-- float 去掉末尾的 `f`（与 2.1 的 `<string>` 逐值一致，含 0.30000000000000004、1e21、-0、5e-324 等边界），
+-- 其它值（NONE、字符串、整数、decimal、record、数组、对象）原样返回，不改变原表达式的语义。
+DEFINE FUNCTION OVERWRITE fn::plain_float($v: any) {
+    IF type::is_float($v) {
+        LET $s = <string> $v;
+        RETURN IF string::ends_with($s, 'f') { string::slice($s, 0, string::len($s) - 1) } ELSE { $s };
+    };
+    RETURN $v;
+};
+
 REMOVE FUNCTION fn::ancestor;
 -- 备用方案（仅历史版本记录、显式查 WORL 或 tree_idx 不可用兜底时使用，非必要不要直接调用）。
 -- 常规当前版本祖先查询统一走 fn::ancestors / fn::ancestor_path（基于 tree_idx，无 9 跳截断）。
@@ -90,7 +103,7 @@ REMOVE FUNCTION fn::default_name;
 DEFINE FUNCTION fn::default_name(
     $pe: record,
 ) {
-    return (select value (if name=='' {string::join(' ', noun, <string> (fn::order($pe)?:0 + 1) ) } else { name } ) from $pe)[0];
+    return (select value (if name=='' {string::join(' ', fn::plain_float(noun), <string> fn::plain_float((fn::order($pe)?:0 + 1)) ) } else { name } ) from $pe)[0];
 };
 
 remove function fn::default_names;
@@ -111,7 +124,7 @@ DEFINE FUNCTION fn::default_full_name($r: record) {
         RETURN $r.name;
     };
     IF $r.owner.name != '' && $r.owner.name != none {
-        RETURN string::concat(fn::default_name($r), " OF ", $r.owner.noun, ' ', $r.owner.name);
+        RETURN string::concat(fn::default_name($r), " OF ", fn::plain_float($r.owner.noun), ' ', fn::plain_float($r.owner.name));
     };
     LET $a = fn::ancestors($r.id);
     LET $names = array::map(array::reverse($a).name, |$n| $n ?: '');
@@ -121,7 +134,7 @@ DEFINE FUNCTION fn::default_full_name($r: record) {
         LET $c = $b + 1;
         IF $c < array::len($a) {
             LET $i = array::slice($a, 0, $b);
-            RETURN string::concat(array::join(fn::default_names($i), " OF "), " OF ", $a[$c].noun, ' ', $a[$c].name);
+            RETURN string::concat(array::join(fn::default_names($i), " OF "), " OF ", fn::plain_float($a[$c].noun), ' ', fn::plain_float($a[$c].name));
         };
     };
     LET $fb = fn::ancestor($r.id);
@@ -132,7 +145,7 @@ DEFINE FUNCTION fn::default_full_name($r: record) {
         LET $fb_c = $fb_b + 1;
         IF $fb_c < array::len($fb) {
             LET $fb_i = array::slice($fb, 0, $fb_b);
-            RETURN string::concat(array::join(fn::default_names($fb_i), " OF "), " OF ", $fb[$fb_c].noun, ' ', $fb[$fb_c].name);
+            RETURN string::concat(array::join(fn::default_names($fb_i), " OF "), " OF ", fn::plain_float($fb[$fb_c].noun), ' ', fn::plain_float($fb[$fb_c].name));
         };
     };
     RETURN array::join(fn::default_names($fb), " OF ");
@@ -163,7 +176,7 @@ DEFINE FUNCTION fn::backup_data(
 
         if $a != none && $b != none {
             let $old_inst_relate_id = type::record('inst_relate', $old_id);
-            let $old_att_id = type::record(string::concat($a.noun, '_H'), $old_id);
+            let $old_att_id = type::record(string::concat(fn::plain_float($a.noun), '_H'), $old_id);
             let $old_uda_att_id = type::record('ATT_UDA_H', $old_id);
             if $is_del{
                 //软删除

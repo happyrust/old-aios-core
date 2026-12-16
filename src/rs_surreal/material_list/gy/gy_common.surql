@@ -47,8 +47,8 @@ define function fn::bran_comp_len($pe:record) {
        return fn::tee_len($pe);
    } else {
        let $ptset = ($pe->inst_relate.out.ptset)[0];
-       let $l = <string> $pe.refno.LEAV;
-       let $a = <string> $pe.refno.ARRI;
+       let $l = <string> fn::plain_float($pe.refno.LEAV);
+       let $a = <string> fn::plain_float($pe.refno.ARRI);
        let $start_pt = $ptset[$l].pt;
        let $end_pt = $ptset[$a].pt;
        return if $start_pt == none || $end_pt == none {

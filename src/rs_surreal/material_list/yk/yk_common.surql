@@ -2,7 +2,7 @@
 DEFINE FUNCTION fn::yk_pipe_num($pe:record) {
         let $zone_name = fn::ancestors($pe)[2].name;
         let $names = string::split($zone_name ?: '','-');
-        let $pipe_name = if array::len($names) < 3 { null } else { string::concat($names[0],'-',$names[2],'-','PIPE')};
+        let $pipe_name = if array::len($names) < 3 { null } else { string::concat(fn::plain_float($names[0]),'-',fn::plain_float($names[2]),'-','PIPE')};
         return
         if $zone_name != NONE && string::contains($zone_name,'INST') && $pipe_name != NONE {
             (select (select value owner.refno.HREF.refno.NAME from fn::subtree_depth(id, 3, 3) where noun == 'INST') as href from pe where name = $pipe_name)

@@ -50,7 +50,7 @@ DEFINE FUNCTION fn::tape_bolt_count($pe:record) {
         0
     };
 
-    return string::concat(<string>math::fixed($pre_length,2),',',<string>math::fixed($next_length,2))
+    return string::concat(<string> fn::plain_float(math::fixed($pre_length,2)),',',<string> fn::plain_float(math::fixed($next_length,2)))
 };
 
 

@@ -37,16 +37,16 @@ DEFINE FUNCTION fn::strt_flan_size_trns_2($pe:record) {
 // 法兰规格
 remove function fn::flan_steel;
 define FUNCTION fn::flan_steel($pe:record) {
-    return string::concat(fn::strt_flan_size($pe.id)[0].size?:'',' , ',fn::strt_flan_size_2($pe.id)[0].size?:'')
+    return string::concat(fn::plain_float(fn::strt_flan_size($pe.id)[0].size?:''),' , ',fn::plain_float(fn::strt_flan_size_2($pe.id)[0].size?:''))
 };
 
 // 法兰规格
 remove function fn::flan_steel_trns;
 define FUNCTION fn::flan_steel_trns($pe:record) {
-    return string::concat(fn::strt_flan_size($pe.id)[0].size?:'',' , ',fn::strt_flan_size_trns_2($pe.id)[0].size?:'')
+    return string::concat(fn::plain_float(fn::strt_flan_size($pe.id)[0].size?:''),' , ',fn::plain_float(fn::strt_flan_size_trns_2($pe.id)[0].size?:''))
 };
 
 remove function fn::flan_steel_thre;
 define FUNCTION fn::flan_steel_thre($pe:record) {
-    return string::concat(fn::strt_flan_size($pe.id)[0].size?:'',' , ',fn::strt_flan_size_trns_2($pe.id)[0].size?:'',' , ',fn::strt_flan_size_thre_3($pe.id)[0].size?:'')
+    return string::concat(fn::plain_float(fn::strt_flan_size($pe.id)[0].size?:''),' , ',fn::plain_float(fn::strt_flan_size_trns_2($pe.id)[0].size?:''),' , ',fn::plain_float(fn::strt_flan_size_thre_3($pe.id)[0].size?:''))
 };

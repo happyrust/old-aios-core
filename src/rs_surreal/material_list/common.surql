@@ -221,7 +221,7 @@ DEFINE FUNCTION fn::into_str($desp: float) {
     } else if $desp = 560742 {
         'FEMA'
     } else {
-        <string>math::fixed($desp,2)
+        <string> fn::plain_float(math::fixed($desp,2))
     };
 };
 
