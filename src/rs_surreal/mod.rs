@@ -135,6 +135,18 @@ pub static SUL_DB: Lazy<Surreal<Any>> = Lazy::new(Surreal::init);
 pub static SECOND_SUL_DB: Lazy<Surreal<Any>> = Lazy::new(Surreal::init);
 pub static KV_DB: Lazy<Surreal<Any>> = Lazy::new(Surreal::init);
 
+/// 在建库和安装 schema 之前确认服务端与当前兼容分支匹配。
+/// 允许打包时附带的构建信息，拒绝预发布版本及未提供版本的实例。
+pub async fn ensure_surreal_version(db: &Surreal<Any>) -> surrealdb::Result<()> {
+    let version = db.version().await?;
+    if (version.major, version.minor, version.patch) != (4, 0, 2) || !version.pre.is_empty() {
+        return Err(surrealdb::Error::internal(format!(
+            "需要 SurrealDB 4.0.2，当前服务端版本为 {version}"
+        )));
+    }
+    Ok(())
+}
+
 ///连接surreal
 pub async fn connect_surdb(
     conn_str: &str,
@@ -151,6 +163,7 @@ pub async fn connect_surdb(
         .connect((conn_str, config))
         .with_capacity(1000)
         .await?;
+    ensure_surreal_version(&SUL_DB).await?;
     // SurrealDB 4.x：先以 Root 登录再 use。登录前（匿名）的 use 不会隐式创建 NS/DB，
     // 全新实例上后续查询会报 NsNotFound；登录后 use 才与 2.1 的隐式建库一致。
     SUL_DB.signin(Root {
@@ -169,6 +182,7 @@ pub async fn connect_kvdb(
     password: &str,
 ) -> Result<(), surrealdb::Error> {
     SUL_DB.connect(conn_str).with_capacity(1000).await?;
+    ensure_surreal_version(&SUL_DB).await?;
     // SurrealDB 4.x：先以 Root 登录再 use。登录前（匿名）的 use 不会隐式创建 NS/DB，
     // 全新实例上后续查询会报 NsNotFound；登录后 use 才与 2.1 的隐式建库一致。
     SUL_DB.signin(Root {

@@ -14,7 +14,7 @@ const LEGACY_SCHEMA_META_TABLE: &str = "surreal_schema_meta";
 /// 已退役的旧版 SurrealQL 架构变更日志表（仅用于迁移期读取与 `REMOVE TABLE IF EXISTS` 清理）。
 const LEGACY_SCHEMA_CHANGELOG_TABLE: &str = "surreal_schema_changelog";
 /// 当前数据库 SurrealQL 架构版本号（单调递增）。
-pub const CURRENT_SCHEMA_VERSION: u32 = 5;
+pub const CURRENT_SCHEMA_VERSION: u32 = 6;
 
 /// 单条架构版本变更记录（编译期权威声明，初始化时写入 `storage_version:current.changelog`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -62,6 +62,13 @@ pub const SCHEMA_CHANGELOG: &[SchemaChangelogEntry] = &[
         title: "统一数据库版本台账至 storage_version:current 单表内嵌结构",
         summary: "将 surreal_schema_meta、surreal_schema_changelog 与 storage_version 融合为单表 storage_version:current；存储形状字段（version/shape/rebuild）与 SurrealQL 架构字段（schema_version/room_variant/scripts/scripts_sha256/changelog）分区共存并互不覆盖，退役旧表 surreal_schema_meta 与 surreal_schema_changelog。",
         breaking: false,
+    },
+    SchemaChangelogEntry {
+        version: 6,
+        date: "2026-12-16",
+        title: "适配官方 SurrealDB 4.0.2 的查询和层级函数",
+        summary: "补全空库表声明，更新记录键、数组范围、浮点文本与切片语义，使用 fn::subtree_from_owner 逐层读取无索引子树。4.x 仅使用独立数据目录。",
+        breaking: true,
     },
 ];
 
@@ -121,6 +128,7 @@ pub const REQUIRED_FUNCTIONS: &[&str] = &[
     "tree_idx_db_ready",
     "tree_idx_ready",
     "subtree",
+    "subtree_from_owner",
     "subtree_depth",
     "find_ancestor_type",
     "find_ancestor_types",

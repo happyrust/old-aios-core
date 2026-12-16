@@ -48,6 +48,7 @@ fn uniq(prefix: &str) -> String {
 
 async fn mem_any(ns: &str, db: &str) -> Surreal<Any> {
     let s = surrealdb::engine::any::connect("mem://").await.expect("mem://");
+    super::ensure_surreal_version(&s).await.expect("SurrealDB 4.0.2");
     s.use_ns(ns).use_db(db).await.expect("use ns/db");
     s
 }
@@ -59,6 +60,7 @@ async fn server_any(cfg: &ServerCfg, ns: &str, db: &str) -> Surreal<Any> {
         .with_capacity(1000)
         .await
         .expect("connect");
+    super::ensure_surreal_version(&s).await.expect("SurrealDB 4.0.2");
     s.signin(root_of(cfg)).await.expect("signin");
     s.use_ns(ns).use_db(db).await.expect("use ns/db");
     s
@@ -289,6 +291,50 @@ async fn assert_record_id_roundtrip(db: &Surreal<Any>) {
 async fn compat402_schema_reinstall_is_idempotent_mem() {
     let db = mem_any("compat402", "schema_idem").await;
     assert_schema_reinstall_idempotent(&db).await;
+}
+
+#[tokio::test]
+async fn compat402_unindexed_subtree_walks_owner_edges_and_filters_missing_records() {
+    let db = mem_any("compat402", "owner_walk").await;
+    init_surreal_schema_on(&db, &SchemaInitOptions::embedded_only(RoomCodeVariant::Hd))
+        .await
+        .expect("install schema");
+    db.query(
+        "CREATE pe:w SET noun = 'WORL', dbnum = 1;
+         CREATE pe:s SET noun = 'SITE', dbnum = 1;
+         CREATE pe:z SET noun = 'ZONE', dbnum = 1;
+         CREATE pe:p SET noun = 'PIPE', dbnum = 1;
+         INSERT RELATION INTO pe_owner [
+            { id: pe_owner:[pe:w,0], in: pe:s, out: pe:w },
+            { id: pe_owner:[pe:s,0], in: pe:z, out: pe:s },
+            { id: pe_owner:[pe:z,0], in: pe:p, out: pe:z },
+            { id: pe_owner:[pe:w,1], in: pe:missing, out: pe:w }
+         ];",
+    )
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+    let mut results = db.query(
+        "RETURN fn::subtree(pe:w);
+         RETURN fn::find_deep_children_types(pe:s, ['PIPE', 'ZONE']);
+         RETURN fn::subtree(pe:missing);
+         RETURN fn::subtree(pe:p);",
+    )
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+    let mut keys = |index: usize| {
+        let mut rows = results.take::<Vec<RecordId>>(index).unwrap();
+        rows.sort();
+        rows
+    };
+    let pe = |key: &str| RecordId::new("pe", key);
+    assert_eq!(keys(0), ["p", "s", "w", "z"].map(pe));
+    assert_eq!(keys(1), ["p", "z"].map(pe));
+    assert!(keys(2).is_empty());
+    assert_eq!(keys(3), [pe("p")]);
 }
 
 #[tokio::test]

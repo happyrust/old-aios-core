@@ -852,9 +852,21 @@ DEFINE FUNCTION OVERWRITE fn::tree_idx_ready($dbnum: int) {
     RETURN array::len($behind) == 0;
 };
 
+-- 4.x 的多段 (? AS ...) 别名不会逐层收集子节点。显式沿子到父的关系反向走 11 跳，
+-- 加上自身共 12 层。读目标记录以过滤悬空边，避免将缺失父节点下的子孙带入结果。
+DEFINE FUNCTION OVERWRITE fn::subtree_from_owner($r: record) {
+    IF !record::exists($r) { RETURN []; };
+    LET $levels = array::fold(<array>0..11, { rows: [$r], level: [$r] }, |$s, $n| {
+        LET $next = array::filter(array::flatten(array::map($s.level, |$p| $p<-pe_owner<-pe)),
+            |$child| record::exists($child));
+        RETURN { rows: array::concat($s.rows, $next), level: $next };
+    });
+    RETURN $levels.rows;
+};
+
 -- 一个元素连同它的全部子孙（pe 记录号数组；顺序是库的键序，不是成员序）。库里没有这个元素回空数组。
 -- 优先通过 tree_idx_target 直接取键并扫主键区间（不再经 12 跳 fn::tree_path）；
--- 索引不可用（未对齐、写入中、非设计库、墓碑行、历史版本 id）时退回 12 跳 pe_owner 遍历。
+-- 索引不可用（未对齐、写入中、非设计库、墓碑行、历史版本 id）时退回含自身的 12 层 pe_owner 遍历。
 -- SurrealDB 4.x：tree_idx 区间按标准字典序扫出来是先序（自己在前），2.1.4-fork 是后序（子孙在前、自己在后）。
 -- 下面 fn::subtree / fn::subtree_depth / fn::find_deep_children_types 的索引路径统一按
 -- `array::append(record::id(id), 9223372036854775807)` 升序重排，逐元素复现 2.1 的返回顺序。
@@ -877,9 +889,7 @@ DEFINE FUNCTION OVERWRITE fn::subtree($r: record) {
             };
         };
     };
-    RETURN array::flatten(object::values(
-        (SELECT [id] AS p0, <-pe_owner<-(? AS p1)<-pe_owner<-(? AS p2)<-pe_owner<-(? AS p3)<-pe_owner<-(? AS p4)<-pe_owner<-(? AS p5)<-pe_owner<-(? AS p6)<-pe_owner<-(? AS p7)<-pe_owner<-(? AS p8)<-pe_owner<-(? AS p9)<-pe_owner<-(? AS p10)<-pe_owner<-(? AS p11)
-         FROM ONLY $r.id WHERE record::exists(id)) ?: {}));
+    RETURN fn::subtree_from_owner($r);
 };
 
 -- 按相对深度区间 [min_depth, max_depth] 取子孙（0 表示自身，支持 0..=3 层回退）。
@@ -1007,9 +1017,7 @@ define function fn::find_deep_children_types($pe:record,$t:array) {
             };
         };
     };
-    LET $children = array::flatten(object::values(
-        (SELECT [id] AS p0, <-pe_owner<-(? AS p1)<-pe_owner<-(? AS p2)<-pe_owner<-(? AS p3)<-pe_owner<-(? AS p4)<-pe_owner<-(? AS p5)<-pe_owner<-(? AS p6)<-pe_owner<-(? AS p7)<-pe_owner<-(? AS p8)<-pe_owner<-(? AS p9)<-pe_owner<-(? AS p10)<-pe_owner<-(? AS p11)
-         FROM ONLY $pe.id WHERE record::exists(id)) ?: {}));
+    LET $children = fn::subtree_from_owner($pe);
     RETURN SELECT VALUE id FROM $children WHERE id.noun IN $t;
 };
 

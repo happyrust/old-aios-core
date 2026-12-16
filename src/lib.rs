@@ -534,6 +534,11 @@ pub async fn init_test_surreal() -> Result<DbOption, HandleError> {
             msg: format!("Failed to connect to database: {}", e),
         })?;
 
+    rs_surreal::ensure_surreal_version(&SUL_DB)
+        .await
+        .map_err(|e| HandleError::SurrealError {
+            msg: e.to_string(),
+        })?;
     // Sign in
     // SurrealDB 4.x：先以 Root 登录再 use。登录前（匿名）的 use 不会隐式创建 NS/DB，
     // 全新实例上后续查询会报 NsNotFound；登录后 use 才与 2.1 的隐式建库一致。
@@ -579,6 +584,7 @@ pub async fn init_surreal() -> anyhow::Result<()> {
         .connect((db_option.get_version_db_conn_str(), config))
         .with_capacity(1000)
         .await?;
+    rs_surreal::ensure_surreal_version(&SUL_DB).await?;
     // SurrealDB 4.x：先以 Root 登录再 use。登录前（匿名）的 use 不会隐式创建 NS/DB，
     // 全新实例上后续查询会报 NsNotFound；登录后 use 才与 2.1 的隐式建库一致。
     SUL_DB
@@ -609,6 +615,7 @@ pub async fn init_second_unit_surreal() -> anyhow::Result<()> {
         .connect((db_option.get_version_db_conn_str(), config))
         .with_capacity(1000)
         .await?;
+    rs_surreal::ensure_surreal_version(&SECOND_SUL_DB).await?;
     // SurrealDB 4.x：先以 Root 登录再 use。登录前（匿名）的 use 不会隐式创建 NS/DB，
     // 全新实例上后续查询会报 NsNotFound；登录后 use 才与 2.1 的隐式建库一致。
     SECOND_SUL_DB
@@ -655,6 +662,11 @@ pub async fn init_demo_test_surreal() -> Result<DbOption, HandleError> {
             msg: format!("Failed to connect to database: {}", e),
         })?;
 
+    rs_surreal::ensure_surreal_version(&SUL_DB)
+        .await
+        .map_err(|e| HandleError::SurrealError {
+            msg: e.to_string(),
+        })?;
     // Sign in
     // SurrealDB 4.x：先以 Root 登录再 use。登录前（匿名）的 use 不会隐式创建 NS/DB，
     // 全新实例上后续查询会报 NsNotFound；登录后 use 才与 2.1 的隐式建库一致。
