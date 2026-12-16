@@ -275,7 +275,7 @@ impl HierarchyQueryService {
         let sql = format!(
             r#"
             SELECT in.refno as refno, in.noun as noun, in.name as name, in.owner as owner, 
-                   record::id(in->pe_owner.id[0])[1] as order,
+                   record::id(id)[1] as order,
                    in.op?:0 as op,
                    array::len((SELECT value refnos FROM ONLY type::record("his_pe", record::id(in.refno)))?:[]) as mod_cnt,
                    array::len(in<-pe_owner) as children_count,

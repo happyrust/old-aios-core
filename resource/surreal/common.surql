@@ -372,24 +372,27 @@ DEFINE FUNCTION fn::last_child($pe:record) {
     return array::last((select value (<-pe_owner.in) from only $pe limit 1)?:[]);
 };
 
-
-
+-- pe_owner 的键为 [父节点, 序号]。4.x 的 ->pe_owner.id[0] 会对每条边的键取下标，
+-- 在边上直接读取序号，避免把父节点传给 record::id，孤立件没有相邻节点。
 remove function fn::prev_pe;
 DEFINE FUNCTION fn::prev_pe($pe:record) {
     if $pe == none || !record::exists($pe) {
         return none;
     };
-    let $a = (record::id($pe->pe_owner.id[0])[1]) - 1;
+    let $pos = select value record::id(id)[1] from only $pe->pe_owner limit 1;
+    if !type::is_int($pos) { return none; };
+    let $a = $pos - 1;
     return select value (out<-pe_owner[$a].in) from only $pe->pe_owner limit 1;
 };
 
 remove function fn::prev_pe_exclude_type;
 DEFINE FUNCTION fn::prev_pe_exclude_type($pe:record, $exclude_types: array) {
     if $pe == none || !record::exists($pe) {
-            return none;
+        return none;
     };
-    let $a = (record::id($pe->pe_owner.id[0])[1]);
-    return (select value in from ($pe->pe_owner->pe<-pe_owner)[..$a] where !$exclude_types.any(in.noun)).last();
+    let $pos = select value record::id(id)[1] from only $pe->pe_owner limit 1;
+    if !type::is_int($pos) { return none; };
+    return (select value in from ($pe->pe_owner->pe<-pe_owner)[..$pos] where !$exclude_types.any(in.noun)).last();
 };
 
 remove function fn::last_child_exclude_type;
@@ -402,16 +405,20 @@ DEFINE FUNCTION fn::next_pe($pe:record) {
     if $pe == none || !record::exists($pe) {
         return none;
     };
-    let $a = (record::id($pe->pe_owner.id[0])[1]) + 1;
+    let $pos = select value record::id(id)[1] from only $pe->pe_owner limit 1;
+    if !type::is_int($pos) { return none; };
+    let $a = $pos + 1;
     return select value (out<-pe_owner[$a].in) from only $pe->pe_owner limit 1;
 };
 
 remove function fn::next_pe_exclude_type;
 DEFINE FUNCTION fn::next_pe_exclude_type($pe:record, $exclude_types: array) {
     if $pe == none || !record::exists($pe) {
-            return none;
-        };
-    let $a = (record::id($pe->pe_owner.id[0])[1]) + 1;
+        return none;
+    };
+    let $pos = select value record::id(id)[1] from only $pe->pe_owner limit 1;
+    if !type::is_int($pos) { return none; };
+    let $a = $pos + 1;
     return select value in from only ($pe->pe_owner->pe<-pe_owner)[$a..] where !$exclude_types.any(in.noun)  limit 1;
 };
 

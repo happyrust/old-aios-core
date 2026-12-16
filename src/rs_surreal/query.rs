@@ -1022,9 +1022,16 @@ pub async fn query_filter_children_atts(
 ///传入一个负数的参考号数组，返回一个数组，包含所有子孙的EleTreeNode
 // #[cached(result = true)]
 pub async fn get_children_ele_nodes(refno: RefnoEnum) -> anyhow::Result<Vec<EleTreeNode>> {
+    get_children_ele_nodes_on(&SUL_DB, refno).await
+}
+
+pub(super) async fn get_children_ele_nodes_on(
+    db: &Surreal<Any>,
+    refno: RefnoEnum,
+) -> anyhow::Result<Vec<EleTreeNode>> {
     let sql = format!(
         r#"
-        select in.refno as refno, in.noun as noun, in.name as name, in.owner as owner, record::id(in->pe_owner.id[0])[1] as order,
+        select in.refno as refno, in.noun as noun, in.name as name, in.owner as owner, record::id(id)[1] as order,
                 in.op?:0 as op,
                 array::len((select value refnos from only type::record("his_pe", record::id(in.refno)))?:[]) as mod_cnt,
                 array::len(in<-pe_owner) as children_count,
@@ -1033,7 +1040,7 @@ pub async fn get_children_ele_nodes(refno: RefnoEnum) -> anyhow::Result<Vec<EleT
         "#,
         refno.to_pe_key()
     );
-    let mut response = SUL_DB.query(sql).await?;
+    let mut response = db.query(sql).await?.check()?;
     let mut nodes: Vec<EleTreeNode> = response.take(0)?;
     //检查名称，如果没有给名字的，需要给上默认值, todo 后续如果是删除了又增加，名称后面的数字可能会继续增加
     let mut hashmap: HashMap<&str, i32> = HashMap::new();

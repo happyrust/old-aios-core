@@ -710,3 +710,56 @@ async fn compat402_server_implicit_children() {
     let cfg = server_cfg().expect("需要配置独立测试实例");
     assert_implicit_children(&server_any(&cfg, &uniq("cc_implicit"), "implicit").await).await;
 }
+
+async fn assert_owner_neighbors(db: &Surreal<Any>) {
+    use super::query::get_children_ele_nodes_on;
+    init_surreal_schema_on(db, &SchemaInitOptions::embedded_only(RoomCodeVariant::Hd))
+        .await
+        .unwrap();
+    db.query(
+        "CREATE pe:⟨24381_10⟩ SET noun='BRAN';
+         CREATE pe:⟨24381_11⟩ SET noun='VALV', refno=VALV:⟨24381_11⟩, owner=pe:⟨24381_10⟩, name='A';
+         CREATE pe:⟨24381_12⟩ SET noun='GASK', refno=GASK:⟨24381_12⟩, owner=pe:⟨24381_10⟩, name='';
+         CREATE pe:⟨24381_13⟩ SET noun='ELBO', refno=ELBO:⟨24381_13⟩, owner=pe:⟨24381_10⟩, name='C';
+         INSERT RELATION INTO pe_owner [
+            { id: pe_owner:[pe:⟨24381_10⟩,2], in: pe:⟨24381_13⟩, out: pe:⟨24381_10⟩ },
+            { id: pe_owner:[pe:⟨24381_10⟩,0], in: pe:⟨24381_11⟩, out: pe:⟨24381_10⟩ },
+            { id: pe_owner:[pe:⟨24381_10⟩,1], in: pe:⟨24381_12⟩, out: pe:⟨24381_10⟩ }
+         ];",
+    )
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+    let nodes = get_children_ele_nodes_on(db, RefnoEnum::from("24381_10")).await.unwrap();
+    assert_eq!(
+        nodes.iter().map(|n| (n.name.as_str(), n.order)).collect::<Vec<_>>(),
+        [("A", 0), ("GASK 1", 1), ("C", 2)]
+    );
+    let actual = take_json(
+        db,
+        "RETURN [
+            fn::prev_type(pe:⟨24381_12⟩), fn::next_type(pe:⟨24381_12⟩),
+            fn::next_pe_exclude_type(pe:⟨24381_11⟩, ['GASK']).noun,
+            fn::prev_pe_exclude_type(pe:⟨24381_13⟩, ['GASK']).noun,
+            fn::prev_pe(pe:⟨24381_11⟩), fn::next_pe(pe:⟨24381_13⟩),
+            fn::prev_pe(pe:⟨24381_10⟩), fn::next_pe(pe:⟨24381_10⟩),
+            fn::next_pe_exclude_type(pe:⟨24381_10⟩, []),
+            fn::prev_pe_exclude_type(pe:⟨24381_10⟩, [])
+        ];",
+    )
+    .await;
+    assert_eq!(actual, serde_json::json!(["VALV", "ELBO", "ELBO", "VALV", null, null, null, null, null, null]));
+}
+
+#[tokio::test]
+async fn compat402_owner_neighbors_mem() {
+    assert_owner_neighbors(&mem_any("compat402", "neighbors").await).await;
+}
+
+#[tokio::test]
+#[ignore = "需要 S4A_SURREAL_URL 指向真实 SurrealDB 4.0.2 实例"]
+async fn compat402_server_owner_neighbors() {
+    let cfg = server_cfg().expect("需要配置独立测试实例");
+    assert_owner_neighbors(&server_any(&cfg, &uniq("cc_neighbors"), "neighbors").await).await;
+}
