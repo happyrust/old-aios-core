@@ -855,6 +855,9 @@ DEFINE FUNCTION OVERWRITE fn::tree_idx_ready($dbnum: int) {
 -- 一个元素连同它的全部子孙（pe 记录号数组；顺序是库的键序，不是成员序）。库里没有这个元素回空数组。
 -- 优先通过 tree_idx_target 直接取键并扫主键区间（不再经 12 跳 fn::tree_path）；
 -- 索引不可用（未对齐、写入中、非设计库、墓碑行、历史版本 id）时退回 12 跳 pe_owner 遍历。
+-- SurrealDB 4.x：tree_idx 区间按标准字典序扫出来是先序（自己在前），2.1.4-fork 是后序（子孙在前、自己在后）。
+-- 下面 fn::subtree / fn::subtree_depth / fn::find_deep_children_types 的索引路径统一按
+-- `array::append(record::id(id), 9223372036854775807)` 升序重排，逐元素复现 2.1 的返回顺序。
 DEFINE FUNCTION OVERWRITE fn::subtree($r: record) {
     IF !record::exists($r) { RETURN []; };
     LET $raw_id = record::id($r);
@@ -868,9 +871,9 @@ DEFINE FUNCTION OVERWRITE fn::subtree($r: record) {
                 LET $tops = array::distinct(SELECT VALUE record::id(id)[1] FROM $range WHERE array::len(record::id(id)) >= 2);
                 LET $beside = (SELECT VALUE $this FROM $tops
                     WHERE type::record('pe', string::concat(<string> math::floor($this / 4294967296), '_', <string> ($this % 4294967296))).owner != $r.id);
-                RETURN (SELECT VALUE target FROM $range WHERE record::id(id)[1] NOTINSIDE $beside);
+                RETURN (SELECT target, array::append(record::id(id), 9223372036854775807) AS k FROM $range WHERE record::id(id)[1] NOTINSIDE $beside ORDER BY k).target;
             } ELSE {
-                RETURN (SELECT VALUE target FROM $range);
+                RETURN (SELECT target, array::append(record::id(id), 9223372036854775807) AS k FROM $range ORDER BY k).target;
             };
         };
     };
@@ -899,18 +902,18 @@ DEFINE FUNCTION OVERWRITE fn::subtree_depth($r: record, $min_depth: int, $max_de
                     LET $tops = array::distinct(SELECT VALUE record::id(id)[1] FROM $range WHERE array::len(record::id(id)) >= 2);
                     LET $beside = (SELECT VALUE $this FROM $tops
                         WHERE type::record('pe', string::concat(<string> math::floor($this / 4294967296), '_', <string> ($this % 4294967296))).owner != $pe_id);
-                    RETURN (SELECT VALUE target FROM $range
+                    RETURN (SELECT target, array::append(record::id(id), 9223372036854775807) AS k FROM $range
                         WHERE array::len(record::id(id)) >= $lo
                           AND array::len(record::id(id)) <= $hi
                           AND record::id(id)[1] NOTINSIDE $beside
                           AND (array::len(record::id(id)) <= $base + 1 OR record::exists(type::record('tree_idx', array::slice(record::id(id), 0, $base + 1))))
-                          AND (array::len(record::id(id)) <= $base + 2 OR record::exists(type::record('tree_idx', array::slice(record::id(id), 0, $base + 2)))));
+                          AND (array::len(record::id(id)) <= $base + 2 OR record::exists(type::record('tree_idx', array::slice(record::id(id), 0, $base + 2)))) ORDER BY k).target;
                 } ELSE {
-                    RETURN (SELECT VALUE target FROM $range
+                    RETURN (SELECT target, array::append(record::id(id), 9223372036854775807) AS k FROM $range
                         WHERE array::len(record::id(id)) >= $lo
                           AND array::len(record::id(id)) <= $hi
                           AND (array::len(record::id(id)) <= $base + 1 OR record::exists(type::record('tree_idx', array::slice(record::id(id), 0, $base + 1))))
-                          AND (array::len(record::id(id)) <= $base + 2 OR record::exists(type::record('tree_idx', array::slice(record::id(id), 0, $base + 2)))));
+                          AND (array::len(record::id(id)) <= $base + 2 OR record::exists(type::record('tree_idx', array::slice(record::id(id), 0, $base + 2)))) ORDER BY k).target;
                 };
             };
         };
@@ -998,9 +1001,9 @@ define function fn::find_deep_children_types($pe:record,$t:array) {
                 LET $tops = array::distinct(SELECT VALUE record::id(id)[1] FROM $range WHERE array::len(record::id(id)) >= 2);
                 LET $beside = (SELECT VALUE $this FROM $tops
                     WHERE type::record('pe', string::concat(<string> math::floor($this / 4294967296), '_', <string> ($this % 4294967296))).owner != $pe.id);
-                RETURN (SELECT VALUE target FROM $range WHERE noun IN $t AND record::id(id)[1] NOTINSIDE $beside);
+                RETURN (SELECT target, array::append(record::id(id), 9223372036854775807) AS k FROM $range WHERE noun IN $t AND record::id(id)[1] NOTINSIDE $beside ORDER BY k).target;
             } ELSE {
-                RETURN (SELECT VALUE target FROM $range WHERE noun IN $t);
+                RETURN (SELECT target, array::append(record::id(id), 9223372036854775807) AS k FROM $range WHERE noun IN $t ORDER BY k).target;
             };
         };
     };
