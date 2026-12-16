@@ -632,3 +632,51 @@ async fn compat402_server_reconnects_after_restart() {
     assert!(seen_restart_at.is_some(), "120 s 内未看到 harness 的重启标记");
     assert!(ok_after_restart >= 5, "服务端重启后未能恢复读写：{timeline:?}");
 }
+
+async fn assert_implicit_children(db: &Surreal<Any>) {
+    use super::e3d_db::query_pe_latest_sesno_on;
+    use super::query::query_filter_children_on;
+    init_surreal_schema_on(db, &SchemaInitOptions::embedded_only(RoomCodeVariant::Hd))
+        .await
+        .unwrap();
+    assert_eq!(query_pe_latest_sesno_on(db, 17).await.unwrap(), 0);
+    db.query(
+        "CREATE pe:⟨24381_10⟩ SET noun='GENSEC', dbnum=17, sesno=NULL;
+         CREATE pe:⟨24381_11⟩ SET noun='SPINE', deleted=false, dbnum=17, sesno=8;
+         CREATE pe:⟨24381_12⟩ SET noun='SPINE', deleted=true, dbnum=17, sesno=6;
+         CREATE SPINE:⟨24381_13⟩;
+         INSERT RELATION INTO pe_owner [
+            { id: pe_owner:[pe:⟨24381_10⟩,0], in: pe:⟨24381_11⟩, out: pe:⟨24381_10⟩ },
+            { id: pe_owner:[pe:⟨24381_10⟩,1], in: pe:⟨24381_12⟩, out: pe:⟨24381_10⟩ },
+            { id: pe_owner:[pe:⟨24381_10⟩,2], in: pe:⟨24381_13⟩, out: pe:⟨24381_10⟩ },
+            { id: pe_owner:[pe:⟨24381_10⟩,3], in: pe:⟨24381_14⟩, out: pe:⟨24381_10⟩ }
+         ];",
+    ).await.unwrap().check().unwrap();
+    let parent = RefnoEnum::from("24381_10");
+    let child = RefnoEnum::from("24381_11");
+    let implicit = RefnoEnum::from("24381_13");
+    assert_eq!(query_pe_latest_sesno_on(db, 17).await.unwrap(), 8);
+    assert_eq!(query_pe_latest_sesno_on(db, 18).await.unwrap(), 0);
+    assert_eq!(query_filter_children_on(db, parent, &[]).await.unwrap(), [child]);
+    let selected = query_filter_children_on(db, parent, &["MISSING_NOUN", "SPINE"]).await.unwrap();
+    assert_eq!(selected, [child, implicit]);
+    assert!(query_filter_children_on(db, parent, &["MISSING_NOUN"]).await.unwrap().is_empty());
+    let mut results = db.query("RETURN fn::children(pe:⟨24381_10⟩);").await.unwrap().check().unwrap();
+    // 和 2.1 一样，最后加载的 material_common.surql 需要完整的关系顺序，包括隐式子件。
+    assert_eq!(
+        results.take::<Vec<RefnoEnum>>(0).unwrap(),
+        [child, RefnoEnum::from("24381_12"), implicit, RefnoEnum::from("24381_14")]
+    );
+}
+
+#[tokio::test]
+async fn compat402_implicit_children_mem() {
+    assert_implicit_children(&mem_any("compat402", "implicit").await).await;
+}
+
+#[tokio::test]
+#[ignore = "需要 S4A_SURREAL_URL 指向真实 SurrealDB 4.0.2 实例"]
+async fn compat402_server_implicit_children() {
+    let cfg = server_cfg().expect("需要配置独立测试实例");
+    assert_implicit_children(&server_any(&cfg, &uniq("cc_implicit"), "implicit").await).await;
+}

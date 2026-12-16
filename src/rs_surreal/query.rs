@@ -930,7 +930,7 @@ pub async fn get_children_pes(refno: RefnoEnum) -> anyhow::Result<Vec<SPdmsEleme
 async fn get_children_pes_cached(refno: RefnoEnum) -> anyhow::Result<Vec<SPdmsElement>> {
     let sql = format!(
         r#"
-            select value in.* from {}<-pe_owner where record::exists(in.id) and !in.deleted
+            select value in.* from {}<-pe_owner where record::exists(in) and !in.deleted
         "#,
         refno.to_pe_key()
     );
@@ -945,7 +945,7 @@ pub async fn get_all_children_refnos(
 ) -> anyhow::Result<Vec<RefnoEnum>> {
     let pe_keys = refnos.into_iter().map(|x| x.to_pe_key()).join(",");
     let sql = format!(
-        "array::flatten(select value in from [{pe_keys}]<-pe_owner where record::exists(in.id) and !in.deleted)"
+        "array::flatten(select value in from [{pe_keys}]<-pe_owner where record::exists(in) and !in.deleted)"
     );
     let mut response = SUL_DB.query(sql).await?;
     let refnos: Vec<RefnoEnum> = response.take(0)?;
@@ -960,32 +960,31 @@ pub async fn query_filter_children(
     if let Some(ctx) = super::direct::active_direct_reads() {
         return ctx.provider().query_filter_children(refno, types).await;
     }
-    let nouns_str = types
-        .iter()
-        .map(|s| format!("'{s}'"))
-        .collect::<Vec<_>>()
-        .join(",");
+    query_filter_children_on(&SUL_DB, refno, types).await
+}
+
+pub(super) async fn query_filter_children_on(
+    db: &Surreal<Any>,
+    refno: RefnoEnum,
+    types: &[&str],
+) -> anyhow::Result<Vec<RefnoEnum>> {
+    let parent = refno.to_pe_key();
+    // 隐式子件只写名词表。4.x 中对未声明名词表解引用或向 record::exists 传 NONE 都会中止整个查询。
     let sql = if types.is_empty() {
-        format!(
-            r#"select value in from {}<-pe_owner where record::exists(in.id) and !in.deleted"#,
-            refno.to_pe_key()
-        )
+        format!("SELECT VALUE in FROM {parent}<-pe_owner WHERE record::exists(in) AND !in.deleted")
     } else {
-        let implicit_types = types
-            .iter()
-            .map(|noun| format!("type::record('{noun}', record::id(in)).id != none"))
-            .join(" or ");
+        let implicit = (0..types.len())
+            .map(|i| format!("record::exists(type::record($nouns[{i}], record::id(in)))"))
+            .join(" OR ");
         format!(
-            r#"select value in from {}<-pe_owner
-                where (in.noun in [{nouns_str}] and record::exists(in.id) and !in.deleted)
-                   or (in.noun = none and ({implicit_types}))"#,
-            refno.to_pe_key()
+            "SELECT VALUE in FROM {parent}<-pe_owner
+             WHERE (in.noun IN $nouns AND record::exists(in) AND !in.deleted)
+                OR (in.noun = NONE AND ({implicit}))"
         )
     };
-    // println!("query_filter_children: {}", &sql);
-    let mut response = SUL_DB.query(sql).await?;
-    let pes: Vec<RefnoEnum> = response.take(0)?;
-    Ok(pes)
+    let nouns = types.iter().map(|noun| noun.to_string()).collect::<Vec<_>>();
+    let mut response = db.query(sql).bind(("nouns", nouns)).await?.check()?;
+    Ok(response.take(0)?)
 }
 
 ///传入一个负数的参考号数组，返回一个数组，包含所有子孙的参考号
@@ -1006,12 +1005,12 @@ pub async fn query_filter_children_atts(
         .join(",");
     let sql = if types.is_empty() {
         format!(
-            r#"select value in.refno.* from {}<-pe_owner where record::exists(in.id) and !in.deleted"#,
+            r#"select value in.refno.* from {}<-pe_owner where record::exists(in) and !in.deleted"#,
             refno.to_pe_key()
         )
     } else {
         format!(
-            r#"select value in.refno.* from {}<-pe_owner where in.noun in [{nouns_str}] and record::exists(in.id) and !in.deleted"#,
+            r#"select value in.refno.* from {}<-pe_owner where in.noun in [{nouns_str}] and record::exists(in) and !in.deleted"#,
             refno.to_pe_key()
         )
     };
@@ -1030,7 +1029,7 @@ pub async fn get_children_ele_nodes(refno: RefnoEnum) -> anyhow::Result<Vec<EleT
                 array::len((select value refnos from only type::record("his_pe", record::id(in.refno)))?:[]) as mod_cnt,
                 array::len(in<-pe_owner) as children_count,
                 in.status_code as status_code
-            from {}<-pe_owner where in.id!=none and record::exists(in.id) and !in.deleted
+            from {}<-pe_owner where record::exists(in) and !in.deleted
         "#,
         refno.to_pe_key()
     );
@@ -1122,7 +1121,7 @@ async fn get_children_refnos_cached(refno: RefnoEnum) -> anyhow::Result<Vec<Refn
 async fn get_children_refnos_uncached(refno: RefnoEnum) -> anyhow::Result<Vec<RefnoEnum>> {
     let sql = if refno.is_latest() {
         format!(
-            r#"select value in from {}<-pe_owner  where in.id!=none and record::exists(in.id) and !in.deleted"#,
+            r#"select value in from {}<-pe_owner  where record::exists(in) and !in.deleted"#,
             refno.to_pe_key()
         )
     } else {
@@ -1130,7 +1129,7 @@ async fn get_children_refnos_uncached(refno: RefnoEnum) -> anyhow::Result<Vec<Re
             r#" 
                 let $dt=<datetime>fn::ses_date({0}); 
                 select value fn::find_pe_by_datetime(in, $dt) from fn::newest_pe({0})<-pe_owner 
-                    where in.id!=none and record::exists(in.id) and (!in.deleted or <datetime>fn::ses_date(in.id)>$dt)
+                    where record::exists(in) and (!in.deleted or <datetime>fn::ses_date(in.id)>$dt)
             "#,
             refno.to_pe_key(),
         )

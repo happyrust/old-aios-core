@@ -603,7 +603,7 @@ DEFINE FUNCTION fn::next_type($pe:record) {
 
 remove function fn::children;
 DEFINE FUNCTION fn::children($pe:record) {
-    return array::distinct(select value in from $pe<-pe_owner where record::exists(in.id) and !in.deleted);
+    return array::distinct(select value in from $pe<-pe_owner where record::exists(in) and !in.deleted);
 };
 
 
