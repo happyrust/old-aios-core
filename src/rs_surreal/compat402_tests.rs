@@ -435,6 +435,36 @@ async fn compat402_unindexed_subtree_walks_owner_edges_and_filters_missing_recor
     assert_eq!(keys(1), ["p", "z"].map(pe));
     assert!(keys(2).is_empty());
     assert_eq!(keys(3), [pe("p")]);
+
+    // 深度回退需要穿过缺失的父节点，但不能把它当作有效结果。
+    let mut depths = db
+        .query(
+            "CREATE pe:orphan SET noun = 'PIPE', dbnum = 1;
+             INSERT RELATION INTO pe_owner [
+                { id: pe_owner:[pe:missing,0], in: pe:orphan, out: pe:missing }
+             ];
+             RETURN fn::subtree_depth(pe:w, 1, 3);
+             RETURN fn::subtree_depth(pe:missing, 0, 3);
+             RETURN fn::subtree_depth(pe:w, 2, 2);
+             RETURN fn::subtree_depth(pe:w, 0, 0);
+             RETURN fn::subtree_depth(pe:w, 3, 2);
+             RETURN fn::subtree_depth(pe:w, 1, 1);",
+        )
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    let mut level = |index: usize| {
+        let mut rows = depths.take::<Vec<RecordId>>(index).unwrap();
+        rows.sort();
+        rows
+    };
+    assert_eq!(level(2), ["orphan", "p", "s", "z"].map(pe));
+    assert_eq!(level(3), [pe("orphan")]);
+    assert_eq!(level(4), ["orphan", "z"].map(pe));
+    assert_eq!(level(5), [pe("w")]);
+    assert!(level(6).is_empty());
+    assert_eq!(level(7), [pe("s")]);
 }
 
 #[tokio::test]

@@ -947,7 +947,9 @@ DEFINE FUNCTION OVERWRITE fn::subtree_depth($r: record, $min_depth: int, $max_de
     LET $d1 = IF $min_depth <= 1 AND $max_depth >= 1 { $l1 } ELSE { [] };
     LET $d2 = IF $min_depth <= 2 AND $max_depth >= 2 { $l2 } ELSE { [] };
     LET $d3 = IF $min_depth <= 3 AND $max_depth >= 3 { $l3 } ELSE { [] };
-    RETURN array::filter(array::flatten([$d0, $d1, $d2, $d3]), |$v| type::is_record($v));
+    -- 2.1 的 .in.id 会把悬空目标投影为空，但后续跳仍能沿边到达有效子件。
+    -- WORL 可能未入库，只在最终返回时检查记录存在性，保留穿过缺失父节点的路径。
+    RETURN array::filter(array::flatten([$d0, $d1, $d2, $d3]), |$v| type::is_record($v) AND record::exists($v));
 };
 
 -- anc 尾部定位（层级查询优化 P3 的读侧便捷层）：anc = 自身→顶（含自身），
