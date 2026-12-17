@@ -6,7 +6,7 @@ use parry3d::bounding_volume::{Aabb, BoundingVolume};
 /// 一个请求里塞多少条 `RELATE`。532 个阀门量级，分批只为限制单请求体积。
 const WRITE_BATCH: usize = 200;
 
-/// 一条 SQL 里点名多少个阀门去取 `inst_relate.aabb.d`。阀门量级 600 上下，一次取完约 60KB。
+/// 一条 SQL 里点名多少个阀门去取 `inst_relate.aabb_d`。阀门量级 600 上下，一次取完约 60KB。
 const AABB_QUERY_BATCH: usize = 500;
 
 /// 阀门底面探测点：4 角 + 底面中心，按 0.1mm 去重。
@@ -63,7 +63,7 @@ pub async fn valve_nearest_floor(valve: RefnoEnum) -> anyhow::Result<Option<(Ref
     Ok(best)
 }
 
-/// 一个阀门自己的 `inst_relate.aabb.d`；没有几何时为 `None`。
+/// 一个阀门自己的 `inst_relate.aabb_d`；没有几何时为 `None`。
 async fn valve_own_aabb(valve: RefnoEnum) -> anyhow::Result<Option<Aabb>> {
     #[derive(serde::Deserialize)]
     struct Row {
@@ -71,7 +71,7 @@ async fn valve_own_aabb(valve: RefnoEnum) -> anyhow::Result<Option<Aabb>> {
     }
     let mut response = SUL_DB
         .query(format!(
-            "SELECT type::thing('inst_relate', record::id(id)).aabb.d AS aabb FROM ONLY {};",
+            "SELECT (type::thing('inst_relate', record::id(id)).aabb_d ?? type::thing('inst_relate', record::id(id)).aabb.d) AS aabb FROM ONLY {};",
             valve.to_pe_key()
         ))
         .await?
@@ -126,7 +126,7 @@ pub async fn cal_valve_nearest_floor() -> anyhow::Result<usize> {
         }
         let mut response = SUL_DB
             .query(format!(
-                "SELECT id, type::thing('inst_relate', record::id(id)).aabb.d AS aabb FROM [{keys}];"
+                "SELECT id, (type::thing('inst_relate', record::id(id)).aabb_d ?? type::thing('inst_relate', record::id(id)).aabb.d) AS aabb FROM [{keys}];"
             ))
             .await?
             .check()?;

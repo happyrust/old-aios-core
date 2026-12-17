@@ -35,10 +35,10 @@ pub async fn query_tubi_insts_by_brans(
              select
                 in as refno,
                 in.old_pe as old_refno,
-                in.owner.noun as generic, aabb.d as world_aabb, world_trans.d as world_trans,
+                in.owner.noun as generic, (aabb_d ?? aabb.d) as world_aabb, (world_trans_d ?? world_trans.d) as world_trans,
                 record::id(out) as geo_hash,
                 fn::ses_date(in.id) as date
-             from  array::flatten([{}]->tubi_relate) where leave.id != none and aabb.d != none
+             from  array::flatten([{}]->tubi_relate) where leave.id != none and (aabb_d ?? aabb.d) != none
              "#,
         pes
     );
@@ -59,7 +59,7 @@ pub async fn query_tubi_insts_by_flow(refnos: &[RefnoEnum]) -> anyhow::Result<Ve
     let sql = format!(
         r#"
         array::group(array::complement(select value
-        (select in.id as refno, in.owner.noun as generic, aabb.d as world_aabb, world_trans.d as world_trans, record::id(out) as geo_hash,
+        (select in.id as refno, in.owner.noun as generic, (aabb_d ?? aabb.d) as world_aabb, (world_trans_d ?? world_trans.d) as world_trans, record::id(out) as geo_hash,
             fn::ses_date(in.id) as date
             from tubi_relate where leave=$parent.id or arrive=$parent.id)
                 from [{}] where in.id != none and  owner.noun in ['BRAN', 'HANG'], [none]))
@@ -175,11 +175,11 @@ pub async fn query_insts(
             select
                 in as refno,
                 in.old_pe as old_refno,
-                in.owner as owner, generic, aabb.d as world_aabb, world_trans.d as world_trans, out.ptset.d.pt as pts,
+                in.owner as owner, generic, (aabb_d ?? aabb.d) as world_aabb, (world_trans_d ?? world_trans.d) as world_trans, out.ptset.d.pt as pts,
                 if booled_id != none {{ [{{ "geo_hash": booled_id }}] }} else {{ (select (transform ?? trans.d) as transform, record::id(out) as geo_hash from out->geo_relate where visible && out.meshed && (transform ?? trans.d) != none && geo_type='Pos')  }} as insts,
                 booled_id != none as has_neg,
                 dt as date
-            from {inst_keys} where aabb.d != none
+            from {inst_keys} where (aabb_d ?? aabb.d) != none
         "#
         )
     } else {
@@ -188,11 +188,11 @@ pub async fn query_insts(
             select
                 in.id as refno,
                 in.old_pe as old_refno,
-                in.owner as owner, generic, aabb.d as world_aabb, world_trans.d as world_trans, out.ptset.d.pt as pts,
+                in.owner as owner, generic, (aabb_d ?? aabb.d) as world_aabb, (world_trans_d ?? world_trans.d) as world_trans, out.ptset.d.pt as pts,
                 (select (transform ?? trans.d) as transform, record::id(out) as geo_hash from out->geo_relate where visible && out.meshed && (transform ?? trans.d) != none && geo_type='Pos') as insts,
                 booled_id != none as has_neg,
                 dt as date
-            from {inst_keys} where aabb.d != none "#
+            from {inst_keys} where (aabb_d ?? aabb.d) != none "#
         )
     };
     // println!("Query insts sql: {}", &sql);
@@ -285,11 +285,11 @@ pub async fn query_insts_by_zone(
             select
                 in.id as refno,
                 in.old_pe as old_refno,
-                in.owner as owner, generic, aabb.d as world_aabb, world_trans.d as world_trans, out.ptset.d.pt as pts,
+                in.owner as owner, generic, (aabb_d ?? aabb.d) as world_aabb, (world_trans_d ?? world_trans.d) as world_trans, out.ptset.d.pt as pts,
                 if booled_id != none {{ [{{ "geo_hash": booled_id }}] }} else {{ (select (transform ?? trans.d) as transform, record::id(out) as geo_hash from out->geo_relate where visible && out.meshed && (transform ?? trans.d) != none && geo_type='Pos')  }} as insts,
                 booled_id != none as has_neg,
                 fn::ses_date(in.id) as date
-            from inst_relate where zone_refno in [{}] and aabb.d != none
+            from inst_relate where zone_refno in [{}] and (aabb_d ?? aabb.d) != none
             "#,
             zone_refnos
         )
@@ -299,11 +299,11 @@ pub async fn query_insts_by_zone(
             select
                 in.id as refno,
                 in.old_pe as old_refno,
-                in.owner as owner, generic, aabb.d as world_aabb, world_trans.d as world_trans, out.ptset.d.pt as pts,
+                in.owner as owner, generic, (aabb_d ?? aabb.d) as world_aabb, (world_trans_d ?? world_trans.d) as world_trans, out.ptset.d.pt as pts,
                 (select (transform ?? trans.d) as transform, record::id(out) as geo_hash from out->geo_relate where visible && out.meshed && (transform ?? trans.d) != none && geo_type='Pos') as insts,
                 booled_id != none as has_neg,
                 fn::ses_date(in.id) as date
-            from inst_relate where zone_refno in [{}] and aabb.d != none
+            from inst_relate where zone_refno in [{}] and (aabb_d ?? aabb.d) != none
             "#,
             zone_refnos
         )
@@ -332,6 +332,28 @@ mod tests {
         let rows =
             super::super::staging::with_staging_reads(context, query_insts(&refnos, true)).await?;
         assert!(rows.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn floor_mesh_reads_inline_bounds_and_transform_without_links() -> anyhow::Result<()> {
+        let db = surrealdb::engine::any::connect("mem://").await?;
+        db.use_ns("test").use_db("inline_mesh").await?;
+        db.query(
+            "CREATE pe:100_1 SET owner = pe:100_2; \
+             CREATE inst_relate:100_1 SET in = pe:100_1, out = inst_info:100_1, \
+             generic = 'FLOOR', booled_id = 'test_mesh', \
+             aabb_d = {mins:[1,2,3], maxs:[4,5,6]}, \
+             world_trans_d = {translation:[11,12,13], rotation:[0,0,0,1], scale:[1,1,1]};"
+        ).await?.check()?;
+        let context = super::super::staging::StagingReadContext::new(db, "inline_mesh");
+        let refnos = [RefnoEnum::from("100/1")];
+        let rows =
+            super::super::staging::with_staging_reads(context, query_insts(&refnos, true)).await?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].world_aabb.mins.z, 3.0);
+        assert_eq!(rows[0].world_trans.translation.x, 11.0);
+        assert_eq!(rows[0].insts[0].geo_hash, "test_mesh");
         Ok(())
     }
 
